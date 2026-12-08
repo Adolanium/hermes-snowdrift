@@ -21,7 +21,7 @@
 
 </div>
 
-![The Hermes Desktop window at night: snow falling past a moon over dark blue ridges and pines, with a white drift of snow lying along the top of the message box](media/shots/night.png?v=0.1.0)
+![The Hermes Desktop window split diagonally: on the left, a pale winter morning with white hills and slate pines; on the right, a dark night with a moon and falling snow; a drift of snow lies along the top of the message box across both halves](media/banner.png?v=0.1.0)
 
 ## Try it in a minute
 

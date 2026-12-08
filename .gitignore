@@ -5,7 +5,9 @@
 !/LICENSE
 !/plugin.yaml
 !/desktop/
+!/assets/
 
 !/media/
 /media/*
+!/media/banner.png
 !/media/shots/
