@@ -25,7 +25,8 @@
  * The look leans on app markup in two ways, neither SDK API: the CSS clears the
  * app's surfaces (--portal-* / --ui-* tokens, data-slot names) so the scene
  * shows through, and the script finds the message box by
- * [data-slot="composer-surface"]. If a Desktop update renames one, that piece
+ * [data-slot="composer-surface"] (and the tray above it by
+ * [data-slot="composer-status-stack"]). If a Desktop update renames one, that piece
  * falls back to the plain palette or the drift does not appear; nothing breaks.
  * Built against Hermes Desktop at hermes-agent 2e0157dd93 (2026-12-08).
  */
@@ -47,6 +48,28 @@ const isSnowdrift = name => name === NAME || name.startsWith(`${NAME}-accent-`)
 const EMPTY_MARK = '[data-slot="aui_intro"], [data-chat-landing="true"]'
 
 const COMPOSER = '[data-slot="composer-surface"]'
+
+// The tray of subagents, to-dos and queued messages that opens on top of the
+// message box. While it is open, its top edge is the ledge the snow lies on.
+const DOCK = '[data-slot="composer-dock"]'
+const TRAY = '[data-slot="composer-status-stack"] > div'
+
+// The element whose top edge carries the drift of a message box, and where it is.
+const ledgeOf = el => {
+  const box = el.getBoundingClientRect()
+  const tray = el.closest(DOCK)?.querySelector(TRAY)
+
+  if (tray) {
+    const rect = tray.getBoundingClientRect()
+
+    // open, and sitting on the box (not mid-way through folding away)
+    if (rect.height > 6 && rect.width > 120 && Math.abs(rect.bottom - box.top) < 14) {
+      return { el: tray, rect }
+    }
+  }
+
+  return { el, rect: box }
+}
 
 /* ── Settings ────────────────────────────────────────────────────────────── */
 
@@ -1084,7 +1107,7 @@ function createStage() {
   }
 
   const driftUnder = target => {
-    const surface = target instanceof Element ? target.closest('[data-slot="composer-root"], ' + COMPOSER) : null
+    const surface = target instanceof Element ? target.closest(DOCK + ', [data-slot="composer-root"], ' + COMPOSER) : null
 
     return surface ? shown.find(d => surface.contains(d.el) || d.el.contains(surface)) : null
   }
@@ -1215,10 +1238,16 @@ function createStage() {
         d.radius = -1
         drifts.set(el, d)
         sizes.observe(el)
+        // the tray opening or closing resizes the dock, not the box
+        d.dock = el.closest(DOCK)
+        d.dock && sizes.observe(d.dock)
       }
 
-      if (d.radius < 0 || rect.width !== d.w) {
-        shapeDrift(d, rect, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0)
+      const ledge = ledgeOf(el)
+
+      if (d.radius < 0 || ledge.rect.width !== d.w || ledge.el !== d.on) {
+        d.on = ledge.el
+        shapeDrift(d, ledge.rect, parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0)
         touch(d, true)
       }
 
@@ -1228,6 +1257,7 @@ function createStage() {
     for (const el of drifts.keys()) {
       if (!el.isConnected) {
         sizes.unobserve(el)
+        drifts.get(el).dock && sizes.unobserve(drifts.get(el).dock)
         drifts.delete(el)
       }
     }
@@ -1247,12 +1277,14 @@ function createStage() {
     for (const d of shown) {
       // the boxes move (a growing draft, a layout change): follow them, every
       // frame for as long as they keep moving
-      const rect = d.el.getBoundingClientRect()
+      const ledge = ledgeOf(d.el)
+      const rect = ledge.rect
 
-      if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w) {
-        const reshape = rect.width !== d.w
+      if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w || ledge.el !== d.on) {
+        const reshape = rect.width !== d.w || ledge.el !== d.on
 
-        shapeDrift(d, rect, d.radius)
+        d.on = ledge.el
+        shapeDrift(d, rect, reshape ? parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0 : d.radius)
         frontDirty = true
         wake()
 
