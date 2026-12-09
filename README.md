@@ -13,7 +13,7 @@
   By day, the same hills sit under an overcast morning sky.
   Flakes that reach the message box stay there and build into a drift, and you can brush it off with the pointer.
 
-  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.1</sub>
+  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.2</sub>
 
   <br /><br />
 
@@ -95,6 +95,7 @@ To go back to the stock look, type `/skin nous`.
 - **The chat stays readable.** The scene is at full strength only on an empty chat. With a conversation or another page open, it fades to under a third and the snowfall thins.
 - **Easy on the machine.** The snow is drawn on the graphics card by a background worker at 24 frames a second, with each flake blurred along its path so it reads as smooth. It takes no time from the app's own thread.
 - **It snows while you are there.** After 40 seconds without the pointer, a key or the wheel (4 seconds once Hermes is not the front app) the snowfall dies away, and the theme draws nothing until you come back. The drift and the scene stay. It also stops while the window is hidden.
+- **Snow off, scene on.** Press <kbd>Ctrl</kbd> <kbd>K</kbd> (<kbd>⌘</kbd> <kbd>K</kbd> on macOS) and run **Snowdrift: Toggle snowfall**. Nothing falls and nothing settles, and the night, the moon and the hills stay. Run it again to bring the snow back. Your choice is remembered.
 - **Calm when you ask for it.** With your system's reduced-motion setting on, the scene and the drift are one still picture, and the pointer does nothing to it.
 - **Menus and dialogs come first.** The drift is hidden while a page such as Settings covers the chat, and menus and dialogs open over it.
 - **Works without a graphics card.** If WebGL is not available, you get the plain palette and the drift, with no falling snow.
@@ -118,7 +119,7 @@ Or use **Hermes Market → Plugins**: switch **Snowdrift** off to hide the theme
 - **Two canvases.** One behind the app for the scene and the falling snow, drawn with WebGL in a worker. One in front of the message box for the drift and the snow knocked off it, only as large as that area and never taking clicks. Both are removed when you switch themes or turn the plugin off.
 - **A few listeners.** It watches Desktop's active theme and mode, window resizes, and the message box's position and size. It listens for pointer movement, clicks, key presses and the wheel to move the drift and to know someone is there. It reads the pointer's position and whether Enter was pressed, and stores nothing.
 
-It makes no network requests, adds no agent tools, hooks, background processes or settings, and reads none of your data.
+It makes no network requests, adds no agent tools, hooks or background processes, and reads none of your data. The one thing it saves is whether you turned the snow off.
 
 The drift finds the message box by Hermes Desktop's own markup, because the plugin SDK has no slots for decoration yet. If a Desktop update renames that markup, the drift does not appear and the scene falls back to the plain palette. Nothing else breaks.
 

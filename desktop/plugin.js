@@ -5,6 +5,8 @@
  *
  * One theme, light and dark, registered through the Desktop plugin SDK. Type
  * stays the app's own and the plugin makes no network requests.
+ * A command in the palette turns the snow off and on and leaves the scene; the
+ * choice is kept in the plugin's own storage.
  *
  * Two layers, both the plugin's own elements in <body>:
  *   - the sky behind the window: one opaque WebGL canvas with the scene (moon,
@@ -31,7 +33,7 @@
  * Built against Hermes Desktop at hermes-agent 2e0157dd93 (2026-12-08).
  */
 
-import { THEMES_AREA } from '@hermes/plugin-sdk'
+import { PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
 
 const PLUGIN = { id: 'snowdrift', name: 'Snowdrift' }
 
@@ -861,7 +863,7 @@ const RISE = Math.ceil(SNOW.depth * 1.9) + 26
 const FOOT = 6
 const REACH = 260 // room at the sides of a drift for snow knocked sideways
 
-function createStage() {
+function createStage(snow) {
   const root = document.documentElement
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -883,7 +885,7 @@ function createStage() {
   const fg = front.getContext('2d')
 
   if (!fg) {
-    return { refresh() {}, destroy() {} }
+    return { refresh() {}, snow() {}, destroy() {} }
   }
 
   document.body.prepend(back)
@@ -920,7 +922,8 @@ function createStage() {
   const box = { x: 0, y: 0, w: 0, h: 0 } // where the front layer sits, CSS px
   let focused = document.hasFocus()
   let skyDpr = 1
-  let snowing = true // false in a lull: nothing falls and nothing is drawn
+  let enabled = snow // false with the snow turned off: the scene alone, nothing falls or settles
+  let snowing = enabled // false in a lull: nothing falls and nothing is drawn
   let seen = performance.now() // the last sign of someone using Hermes
   let paintedAt = 0
   const pointer = { x: -999, y: -999, vx: 0, vy: 0, t: 0, down: false, seen: false }
@@ -944,7 +947,7 @@ function createStage() {
   const present = () => {
     seen = performance.now()
 
-    if (!snowing && running) {
+    if (!snowing && running && enabled) {
       snowing = true
       tellSky()
     }
@@ -952,7 +955,7 @@ function createStage() {
 
   const checkPresence = now => {
     const quiet = (now - seen) / 1000
-    const want = SNOW.lull <= 0 || quiet < (focused ? SNOW.lull : SNOW.lullAway)
+    const want = enabled && (SNOW.lull <= 0 || quiet < (focused ? SNOW.lull : SNOW.lullAway))
 
     if (want !== snowing) {
       snowing = want
@@ -1220,7 +1223,7 @@ function createStage() {
     for (const el of document.querySelectorAll(COMPOSER)) {
       const rect = el.getBoundingClientRect()
 
-      if (covered || rect.width < 120 || rect.height < 20 || rect.bottom < 0 || rect.top > H) {
+      if (!enabled || covered || rect.width < 120 || rect.height < 20 || rect.bottom < 0 || rect.top > H) {
         continue
       }
 
@@ -1688,6 +1691,7 @@ function createStage() {
     clearInterval(idle)
     raf = idle = 0
     running = !motion.matches && !document.hidden
+    snowing = enabled && snowing
     still()
 
     if (running) {
@@ -1770,6 +1774,28 @@ function createStage() {
         repaint()
       }
     },
+    // The snow turned on or off. Off clears what has settled, so it starts
+    // again from a bare box.
+    snow(on) {
+      if (on === enabled) {
+        return
+      }
+
+      enabled = snowing = on
+      seen = performance.now()
+
+      if (!on) {
+        for (const [el, d] of drifts) {
+          sizes.unobserve(el)
+          d.dock && sizes.unobserve(d.dock)
+        }
+
+        drifts.clear()
+        loose.length = 0
+      }
+
+      play()
+    },
     destroy() {
       cancelAnimationFrame(raf)
       clearInterval(idle)
@@ -1792,7 +1818,7 @@ function createStage() {
 }
 
 // Mount the snow while this theme is active, and only then.
-function snowfall() {
+function snowfall(snow) {
   const root = document.documentElement
   let stage = null
   let pending = 0
@@ -1802,7 +1828,7 @@ function snowfall() {
     const active = isSnowdrift(root.dataset.hermesTheme ?? '')
 
     if (active && !stage) {
-      stage = createStage()
+      stage = createStage(snow)
     } else if (!active && stage) {
       stage.destroy()
       stage = null
@@ -1818,11 +1844,17 @@ function snowfall() {
   observer.observe(root, { attributes: true, attributeFilter: ['data-hermes-theme', 'class'] })
   sync()
 
-  return () => {
-    observer.disconnect()
-    cancelAnimationFrame(pending)
-    stage?.destroy()
-    stage = null
+  return {
+    snow(on) {
+      snow = on
+      stage?.snow(on)
+    },
+    stop() {
+      observer.disconnect()
+      cancelAnimationFrame(pending)
+      stage?.destroy()
+      stage = null
+    }
   }
 }
 
@@ -2027,7 +2059,26 @@ export default {
   id: PLUGIN.id,
   name: PLUGIN.name,
   register(ctx) {
+    let snow = ctx.storage.get('snow', true) !== false
+    const fall = snowfall(snow)
+
     ctx.register({ id: NAME, area: THEMES_AREA, data: THEME })
-    ctx.onDispose(snowfall())
+    ctx.register({
+      id: 'snow',
+      area: PALETTE_AREA,
+      data: {
+        id: `${NAME}.snow`,
+        label: 'Snowdrift: Toggle snowfall',
+        keywords: ['snow', 'snowfall', 'snowdrift', 'flakes', 'drift', 'animation'],
+        detail: () => (snow ? 'On' : 'Off'),
+        detailVariant: 'state',
+        run: () => {
+          snow = !snow
+          ctx.storage.set('snow', snow)
+          fall.snow(snow)
+        }
+      }
+    })
+    ctx.onDispose(fall.stop)
   }
 }
