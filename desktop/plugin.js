@@ -526,7 +526,7 @@ void main() {
 
 // Draws the sky on the canvas it is given and keeps its own clock. It uses
 // nothing from this file but `cfg`, because its text is shipped to a worker.
-function skyCore(canvas, cfg) {
+function skyCore(canvas, cfg, tell) {
   // Opaque, so the compositor has nothing to blend it with.
   const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' })
 
@@ -721,14 +721,21 @@ function skyCore(canvas, cfg) {
       count = data.length / 8
       upload()
     },
-    show(bitmap) {
+    // `turn` names the repaint this picture came from. The page is told whether
+    // it reached the texture, and paints the scene again if it hears nothing.
+    show(bitmap, turn) {
       picture?.close?.()
       picture = bitmap
+      gl.getError() // clear whatever was pending, so the next reading is the upload's
       upload()
+
+      const ok = !lost && gl.getError() === gl.NO_ERROR
 
       if (!timer) {
         draw()
       }
+
+      tell({ shown: turn, ok })
     },
     size(width, height, ratio) {
       w = width
@@ -783,7 +790,7 @@ function skyCore(canvas, cfg) {
 // The sky runs in a worker that owns the canvas, so a frame of snow never
 // waits on the app's main thread and never takes time from it. Where a worker
 // cannot be started, the same code runs here instead.
-function createSky(layer) {
+function createSky(layer, heard) {
   const canvas = document.createElement('canvas')
   canvas.dataset.snowdriftSky = ''
   canvas.style.cssText = 'position:absolute;left:0;top:0;'
@@ -808,13 +815,14 @@ function createSky(layer) {
       let core = null
       onmessage = event => {
         const { type, args } = event.data
-        if (type === 'init') core = skyCore(args[0], args[1])
+        if (type === 'init') core = skyCore(args[0], args[1], message => postMessage(message))
         else core?.[type](...args)
       }`
 
     url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
     const offscreen = canvas.transferControlToOffscreen()
     worker = new Worker(url)
+    worker.onmessage = event => heard(event.data)
     worker.postMessage({ type: 'init', args: [offscreen, cfg] }, [offscreen])
   } catch {
     worker?.terminate()
@@ -823,7 +831,7 @@ function createSky(layer) {
     // The canvas may already be handed over; a fresh one stays here.
     const own = canvas.cloneNode()
     canvas.replaceWith(own)
-    local = skyCore(own, cfg)
+    local = skyCore(own, cfg, heard)
   }
 
   const call = (type, args = [], transfer = []) => {
@@ -868,9 +876,9 @@ function createSky(layer) {
       return landing / ((h + 80) * (w + 120))
     },
     // Flipped here because WebGL ignores its own flip flag for bitmaps.
-    show(source, wanted = () => true) {
+    show(source, turn, wanted) {
       return createImageBitmap(source, { imageOrientation: 'flipY' }).then(
-        bitmap => (wanted() ? call('show', [bitmap], [bitmap]) : bitmap.close()),
+        bitmap => (wanted() ? call('show', [bitmap, turn], [bitmap]) : bitmap.close()),
         error => console.warn('[snowdrift] the scene could not be drawn:', error)
       )
     },
@@ -923,7 +931,22 @@ function createStage(snow) {
   document.body.append(front)
 
   let painted = 0 // counts the scene's repaints, so a slow one never replaces a newer one
-  const sky = createSky(back) // null without WebGL: flat ground, and the drift still works
+  let landed = 0 // the last repaint the sky said it is showing
+  let askedAt = 0
+  let retries = 0
+  // null without WebGL: flat ground, and the drift still works
+  const sky = createSky(back, message => {
+    if (message?.shown !== painted) {
+      return
+    }
+
+    if (message.ok) {
+      landed = painted
+      retries = 0
+    } else {
+      console.warn('[snowdrift] the sky could not take the scene')
+    }
+  })
 
   let W = 0
   let H = 0
@@ -1033,6 +1056,7 @@ function createStage(snow) {
     // its own picture each time: two repaints close together (a resize as the
     // chat loads) must not share one canvas while the first is still being read
     const turn = ++painted
+    askedAt = performance.now()
     const picture = document.createElement('canvas')
     const scene = picture.getContext('2d')
 
@@ -1044,7 +1068,7 @@ function createStage(snow) {
     picture.height = Math.max(1, Math.round(H * skyDpr))
     scene.setTransform(skyDpr, 0, 0, skyDpr, 0, 0)
     paintScene(scene, W, H, dark, !landing)
-    sky.show(picture, () => turn === painted).then(() => {
+    sky.show(picture, turn, () => turn === painted).then(() => {
       picture.width = picture.height = 0
     })
   }
@@ -1715,6 +1739,13 @@ function createStage(snow) {
     // the UI scale changes without a resize event
     if (pageScale() !== scale) {
       resize()
+    }
+
+    // The scene never reached the sky (seen when the theme is switched on in a
+    // running app): paint it again, a few times at most.
+    if (sky && landed !== painted && now - askedAt > 1500 && retries < 4) {
+      retries++
+      repaintScene()
     }
 
     look()
