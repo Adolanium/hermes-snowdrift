@@ -1,0 +1,11 @@
+name: hermes-snowdrift
+version: "0.1.5"
+description: "A Hermes Desktop theme where it snows: flakes drift over a moonlit winter night, settle into a drift on top of the message box, and fall away when you brush or click them. Unofficial; not affiliated with Nous Research."
+author: Adolanium
+manifest_version: 1
+kind: standalone
+requires_hermes: ">=0.22.2"
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
+requires_env: []

@@ -540,7 +540,7 @@ function skyCore(canvas, cfg, tell) {
   let quad = null
   let points = null
   let count = 0
-  let lost = false
+  let lost = gl.isContextLost()
   let picture = null
   let seeds = null
   let w = 1
@@ -597,7 +597,16 @@ function skyCore(canvas, cfg, tell) {
 
     if (picture) {
       gl.bindTexture(gl.TEXTURE_2D, texture)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, picture)
+
+      if (picture.data) {
+        // plain pixels, top row first
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, picture.width, picture.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(picture.data.buffer))
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, picture)
+      }
+
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
@@ -731,9 +740,13 @@ function skyCore(canvas, cfg, tell) {
 
       const ok = !lost && gl.getError() === gl.NO_ERROR
 
-      if (!timer) {
-        draw()
+      // drawn here and now: a frame that is due may be a long time coming in
+      // a window that is not being shown
+      if (sceneDim < 0) {
+        settle()
       }
+
+      draw()
 
       tell({ shown: turn, ok })
     },
@@ -791,11 +804,6 @@ function skyCore(canvas, cfg, tell) {
 // waits on the app's main thread and never takes time from it. Where a worker
 // cannot be started, the same code runs here instead.
 function createSky(layer, heard) {
-  const canvas = document.createElement('canvas')
-  canvas.dataset.snowdriftSky = ''
-  canvas.style.cssText = 'position:absolute;left:0;top:0;'
-  layer.append(canvas)
-
   const cfg = {
     fps: SNOW.fps,
     shutter: SNOW.shutter,
@@ -806,32 +814,112 @@ function createSky(layer, heard) {
     flakeFragment: FLAKE_FRAGMENT
   }
 
+  // The worker says whether it could start drawing: a browser that is still
+  // bringing its GPU up can refuse it a WebGL context, and it would otherwise
+  // sit there ignoring every message with nothing on screen and nothing logged.
+  const source = `${skyCore.toString()}
+    let core = null
+    onmessage = event => {
+      const { type, args } = event.data
+      if (type !== 'init') return void core?.[type](...args)
+      try { core = skyCore(args[0], args[1], message => postMessage(message)) }
+      catch (error) { console.warn('[snowdrift] sky:', error) }
+      postMessage({ ready: core !== null })
+    }`
+
+  let canvas = null
   let worker = null
   let local = null
   let url = ''
+  let width = 0
+  let height = 0
+  let tries = 0
+  let round = 0
+  let wait = 0
+  let gone = false
+  let up = false // drawing, as far as anyone can tell
 
-  try {
-    const source = `${skyCore.toString()}
-      let core = null
-      onmessage = event => {
-        const { type, args } = event.data
-        if (type === 'init') core = skyCore(args[0], args[1], message => postMessage(message))
-        else core?.[type](...args)
-      }`
+  // A canvas that was handed to a worker cannot be drawn on again, so every
+  // attempt gets a new one.
+  const mount = () => {
+    canvas?.remove()
+    canvas = document.createElement('canvas')
+    canvas.dataset.snowdriftSky = ''
+    canvas.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px;`
+    layer.append(canvas)
+  }
 
-    url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
-    const offscreen = canvas.transferControlToOffscreen()
-    worker = new Worker(url)
-    worker.onmessage = event => heard(event.data)
-    worker.postMessage({ type: 'init', args: [offscreen, cfg] }, [offscreen])
-  } catch {
+  const begin = () => {
+    const mine = ++round
+
+    mount()
+
+    try {
+      url ||= URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+      const offscreen = canvas.transferControlToOffscreen()
+      worker = new Worker(url)
+      worker.onmessage = event => mine === round && hear(event.data)
+      worker.onerror = () => mine === round && fail()
+      worker.postMessage({ type: 'init', args: [offscreen, cfg] }, [offscreen])
+      wait = setTimeout(() => mine === round && fail(), 4000)
+    } catch {
+      tries = Infinity // workers are not to be had here at all
+      fail()
+    }
+  }
+
+  const hear = message => {
+    if (!('ready' in message)) {
+      return heard(message)
+    }
+
+    clearTimeout(wait)
+
+    if (!message.ready) {
+      return fail()
+    }
+
+    up = true
+
+    if (tries) {
+      heard({ reborn: true })
+    }
+  }
+
+  // The sky could not start. A new worker a moment later usually can; failing
+  // that it is drawn on the page itself, and without WebGL not at all.
+  const fail = () => {
+    clearTimeout(wait)
+    round++
+    up = false
     worker?.terminate()
     worker = null
 
-    // The canvas may already be handed over; a fresh one stays here.
-    const own = canvas.cloneNode()
-    canvas.replaceWith(own)
-    local = skyCore(own, cfg, heard)
+    if (gone) {
+      return
+    }
+
+    if (++tries <= 3) {
+      wait = setTimeout(begin, 500 * tries)
+
+      return
+    }
+
+    mount()
+
+    try {
+      local = skyCore(canvas, cfg, heard)
+    } catch {
+      local = null
+    }
+
+    if (local) {
+      up = true
+      // not from inside the stage's own setup, which may be what called this
+      wait = setTimeout(() => heard({ reborn: true }))
+    } else {
+      console.warn('[snowdrift] WebGL is not available, so the sky stays plain')
+    }
   }
 
   const call = (type, args = [], transfer = []) => {
@@ -842,13 +930,16 @@ function createSky(layer, heard) {
     }
   }
 
-  const style = canvas.isConnected ? canvas.style : layer.querySelector('canvas').style
+  begin()
 
   return {
     call,
+    up: () => up,
     size(w, h, dpr) {
-      style.width = `${w}px`
-      style.height = `${h}px`
+      width = w
+      height = h
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
       call('size', [w, h, dpr])
     },
     // The flakes, as numbers the shader turns into paths. Returns how many land
@@ -875,14 +966,55 @@ function createSky(layer, heard) {
 
       return landing / ((h + 80) * (w + 120))
     },
-    // Flipped here because WebGL ignores its own flip flag for bitmaps.
-    show(source, turn, wanted) {
+    // Flipped here because WebGL ignores its own flip flag for bitmaps. `plain`
+    // sends the pixels themselves instead: slower, but it leans on nothing that
+    // can be late or missing just after the app starts. `note` hears how far
+    // the hand-off got.
+    show(source, turn, wanted, plain, note) {
+      if (plain) {
+        try {
+          const { data, width, height } = source.getContext('2d').getImageData(0, 0, source.width, source.height)
+
+          note('sent')
+          call('show', [{ data, width, height }, turn], [data.buffer])
+        } catch (error) {
+          console.warn('[snowdrift] the scene could not be read:', error)
+        }
+
+        return Promise.resolve()
+      }
+
+      note('waiting for its bitmap')
+
       return createImageBitmap(source, { imageOrientation: 'flipY' }).then(
-        bitmap => (wanted() ? call('show', [bitmap, turn], [bitmap]) : bitmap.close()),
+        bitmap => {
+          if (!wanted()) {
+            return bitmap.close()
+          }
+
+          note('sent')
+          call('show', [bitmap, turn], [bitmap])
+        },
         error => console.warn('[snowdrift] the scene could not be drawn:', error)
       )
     },
+    // A new sky in place of this one, for when it will not show the scene.
+    again() {
+      if (local || gone) {
+        return
+      }
+
+      clearTimeout(wait)
+      round++
+      up = false
+      worker?.terminate()
+      worker = null
+      tries++
+      begin()
+    },
     destroy() {
+      gone = true
+      clearTimeout(wait)
       call('destroy')
       worker?.terminate()
 
@@ -934,8 +1066,17 @@ function createStage(snow) {
   let landed = 0 // the last repaint the sky said it is showing
   let askedAt = 0
   let retries = 0
+  let reached = '' // how far the newest scene got on its way to the sky
   // null without WebGL: flat ground, and the drift still works
   const sky = createSky(back, message => {
+    // a new sky took the place of one that could not start: it knows nothing yet
+    if (message?.reborn) {
+      resize()
+      play()
+
+      return
+    }
+
     if (message?.shown !== painted) {
       return
     }
@@ -1048,7 +1189,7 @@ function createStage(snow) {
   // The scene is painted into a picture, handed to the sky as a texture, and
   // the picture is then let go: it is only needed again on a resize or a change
   // of mode.
-  const repaintScene = () => {
+  const repaintScene = (plain = false) => {
     if (!sky) {
       return
     }
@@ -1058,7 +1199,9 @@ function createStage(snow) {
     const turn = ++painted
     askedAt = performance.now()
     const picture = document.createElement('canvas')
-    const scene = picture.getContext('2d')
+    const scene = picture.getContext('2d', { willReadFrequently: plain })
+
+    reached = 'not painted'
 
     if (!scene) {
       return
@@ -1068,9 +1211,11 @@ function createStage(snow) {
     picture.height = Math.max(1, Math.round(H * skyDpr))
     scene.setTransform(skyDpr, 0, 0, skyDpr, 0, 0)
     paintScene(scene, W, H, dark, !landing)
-    sky.show(picture, turn, () => turn === painted).then(() => {
-      picture.width = picture.height = 0
-    })
+    sky
+      .show(picture, turn, () => turn === painted, plain, where => turn === painted && (reached = where))
+      .then(() => {
+        picture.width = picture.height = 0
+      })
   }
 
   // The night is at full strength only on an empty chat. Behind text it dims
@@ -1741,11 +1886,23 @@ function createStage(snow) {
       resize()
     }
 
-    // The scene never reached the sky (seen when the theme is switched on in a
-    // running app): paint it again, a few times at most.
-    if (sky && landed !== painted && now - askedAt > 1500 && retries < 4) {
+    // The sky has not said it is showing the newest scene (seen on some
+    // launches, and when the theme is switched on in a running app). Send it
+    // again, as plain pixels every other time, once to a new sky, and less
+    // and less often: whatever held it up may take a while to pass.
+    if (sky?.up() && landed !== painted && retries < 12 && now - askedAt > Math.min(30000, 1500 * 2 ** retries)) {
+      if (!retries) {
+        console.warn(`[snowdrift] the scene has not reached the sky (${reached}); sending it again`)
+      }
+
       retries++
-      repaintScene()
+
+      if (retries === 3) {
+        askedAt = now
+        sky.again()
+      } else {
+        repaintScene(retries % 2 === 1)
+      }
     }
 
     look()
