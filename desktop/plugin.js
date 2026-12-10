@@ -73,6 +73,34 @@ const ledgeOf = el => {
   return { el, rect: box }
 }
 
+// The Webapp's UI scale is CSS zoom on <html> (documentElement.style.zoom):
+// under it a measured box is in screen px while every CSS length and canvas
+// pixel is in layout px, so a measurement is divided by this before use. The
+// desktop app zooms natively and reports 1 here.
+const pageScale = () => {
+  const zoom = document.documentElement.currentCSSZoom
+
+  if (Number.isFinite(zoom) && zoom > 0) {
+    return zoom
+  }
+
+  const css = parseFloat(getComputedStyle(document.documentElement).zoom)
+
+  return css > 0 ? css : 1
+}
+
+const layoutRect = (rect, scale) =>
+  scale === 1
+    ? rect
+    : {
+        left: rect.left / scale,
+        top: rect.top / scale,
+        right: rect.right / scale,
+        bottom: rect.bottom / scale,
+        width: rect.width / scale,
+        height: rect.height / scale
+      }
+
 /* ── Settings ────────────────────────────────────────────────────────────── */
 
 const SNOW = {
@@ -1132,18 +1160,22 @@ function createStage(snow) {
     const dt = Math.max(1, now - pointer.t) / 1000
     const fromX = pointer.x
     const fromY = pointer.y
+    // pointer events are in screen px too, like a measured box
+    const scale = pageScale()
+    const x = event.clientX / scale
+    const y = event.clientY / scale
 
     pointer.down = (event.buttons & 1) === 1
 
     if (pointer.seen && dt < 0.12) {
-      pointer.vx = lerp(pointer.vx, (event.clientX - fromX) / dt, 0.5)
-      pointer.vy = lerp(pointer.vy, (event.clientY - fromY) / dt, 0.5)
+      pointer.vx = lerp(pointer.vx, (x - fromX) / dt, 0.5)
+      pointer.vy = lerp(pointer.vy, (y - fromY) / dt, 0.5)
     } else {
       pointer.vx = pointer.vy = 0
     }
 
-    pointer.x = event.clientX
-    pointer.y = event.clientY
+    pointer.x = x
+    pointer.y = y
 
     pointer.t = now
 
@@ -1178,7 +1210,9 @@ function createStage(snow) {
     pointer.down = true
     pointer.vx *= 0.3
     pointer.vy = Math.max(pointer.vy, 120)
-    brushAt(event.clientX, event.clientY, 1, SNOW.brush * 1.5)
+    const scale = pageScale()
+
+    brushAt(event.clientX / scale, event.clientY / scale, 1, SNOW.brush * 1.5)
 
     // a click on the box itself knocks a little loose
     const d = driftUnder(event.target)
@@ -1211,6 +1245,7 @@ function createStage(snow) {
     const covered = root.hasAttribute('data-route-covered')
     const wasLanding = landing
     const before = shown.length
+    const scale = pageScale()
 
     landing = !covered && document.querySelector(EMPTY_MARK) !== null
     shown = []
@@ -1222,8 +1257,9 @@ function createStage(snow) {
 
     for (const el of document.querySelectorAll(COMPOSER)) {
       const rect = el.getBoundingClientRect()
+      const lr = layoutRect(rect, scale)
 
-      if (!enabled || covered || rect.width < 120 || rect.height < 20 || rect.bottom < 0 || rect.top > H) {
+      if (!enabled || covered || lr.width < 120 || lr.height < 20 || lr.bottom < 0 || lr.top > H) {
         continue
       }
 
@@ -1247,10 +1283,11 @@ function createStage(snow) {
       }
 
       const ledge = ledgeOf(el)
+      const ledgeRect = layoutRect(ledge.rect, scale)
 
-      if (d.radius < 0 || ledge.rect.width !== d.w || ledge.el !== d.on) {
+      if (d.radius < 0 || ledgeRect.width !== d.w || ledge.el !== d.on) {
         d.on = ledge.el
-        shapeDrift(d, ledge.rect, parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0)
+        shapeDrift(d, ledgeRect, parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0)
         touch(d, true)
       }
 
@@ -1276,12 +1313,13 @@ function createStage(snow) {
     clock += dt
 
     const most = SNOW.slope * SNOW.col
+    const scale = pageScale()
 
     for (const d of shown) {
       // the boxes move (a growing draft, a layout change): follow them, every
       // frame for as long as they keep moving
       const ledge = ledgeOf(d.el)
-      const rect = ledge.rect
+      const rect = layoutRect(ledge.rect, scale)
 
       if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w || ledge.el !== d.on) {
         const reshape = rect.width !== d.w || ledge.el !== d.on
@@ -1705,9 +1743,14 @@ function createStage(snow) {
   }
 
   const resize = () => {
-    W = window.innerWidth
-    H = window.innerHeight
-    dpr = Math.min(2, window.devicePixelRatio || 1)
+    // everything the plugin draws lives in layout px: under the Webapp's CSS
+    // zoom the window reports screen px, and one layout px covers `scale` of them
+    const scale = pageScale()
+
+    W = window.innerWidth / scale
+    H = window.innerHeight / scale
+    // a bitmap px per layout px; CSS zoom adds its share of physical pixels
+    dpr = Math.min(2, (window.devicePixelRatio || 1) * scale)
     box.w = 0 // the front layer is measured again at the new size
     skyDpr = Math.min(dpr, SNOW.skyScale)
     sky?.size(W, H, skyDpr)
