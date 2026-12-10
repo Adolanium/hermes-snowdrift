@@ -33,7 +33,7 @@
  * Built against Hermes Desktop at hermes-agent 2e0157dd93 (2026-12-08).
  */
 
-import { PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
+import { host, PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
 
 const PLUGIN = { id: 'snowdrift', name: 'Snowdrift' }
 
@@ -868,8 +868,11 @@ function createSky(layer) {
       return landing / ((h + 80) * (w + 120))
     },
     // Flipped here because WebGL ignores its own flip flag for bitmaps.
-    show(source) {
-      return createImageBitmap(source, { imageOrientation: 'flipY' }).then(bitmap => call('show', [bitmap], [bitmap]), () => {})
+    show(source, wanted = () => true) {
+      return createImageBitmap(source, { imageOrientation: 'flipY' }).then(
+        bitmap => (wanted() ? call('show', [bitmap], [bitmap]) : bitmap.close()),
+        error => console.warn('[snowdrift] the scene could not be drawn:', error)
+      )
     },
     destroy() {
       call('destroy')
@@ -919,14 +922,13 @@ function createStage(snow) {
   document.body.prepend(back)
   document.body.append(front)
 
-  // The scene is painted once into a picture the sky shows as a texture.
-  const picture = document.createElement('canvas')
-  const scene = picture.getContext('2d')
+  let painted = 0 // counts the scene's repaints, so a slow one never replaces a newer one
   const sky = createSky(back) // null without WebGL: flat ground, and the drift still works
 
   let W = 0
   let H = 0
   let dpr = 1
+  let scale = 1 // the page's CSS zoom at the last resize
   let dark = root.classList.contains('dark')
   let ink = dark ? INK.dark : INK.light
   let ground = [0, 0, 0]
@@ -1028,11 +1030,21 @@ function createStage(snow) {
       return
     }
 
-    picture.width = Math.round(W * skyDpr)
-    picture.height = Math.round(H * skyDpr)
+    // its own picture each time: two repaints close together (a resize as the
+    // chat loads) must not share one canvas while the first is still being read
+    const turn = ++painted
+    const picture = document.createElement('canvas')
+    const scene = picture.getContext('2d')
+
+    if (!scene) {
+      return
+    }
+
+    picture.width = Math.max(1, Math.round(W * skyDpr))
+    picture.height = Math.max(1, Math.round(H * skyDpr))
     scene.setTransform(skyDpr, 0, 0, skyDpr, 0, 0)
     paintScene(scene, W, H, dark, !landing)
-    sky.show(picture).then(() => {
+    sky.show(picture, () => turn === painted).then(() => {
       picture.width = picture.height = 0
     })
   }
@@ -1700,6 +1712,11 @@ function createStage(snow) {
   const rest = () => {
     const now = performance.now()
 
+    // the UI scale changes without a resize event
+    if (pageScale() !== scale) {
+      resize()
+    }
+
     look()
     checkPresence(now)
 
@@ -1745,7 +1762,7 @@ function createStage(snow) {
   const resize = () => {
     // everything the plugin draws lives in layout px: under the Webapp's CSS
     // zoom the window reports screen px, and one layout px covers `scale` of them
-    const scale = pageScale()
+    scale = pageScale()
 
     W = window.innerWidth / scale
     H = window.innerHeight / scale
@@ -1865,6 +1882,28 @@ function snowfall(snow) {
   const root = document.documentElement
   let stage = null
   let pending = 0
+  let check = 0
+  let told = false
+
+  // Hermes looks a theme up among its terminal skins before plugin themes, so a
+  // skin called "snowdrift" (display.skin in config.yaml, or a file in skins/)
+  // is painted in place of this one: its colours, none of this file's CSS, and
+  // the scene hidden behind the app's own surfaces. The CSS below is the tell.
+  const hidden = () => {
+    check = 0
+
+    if (told || !stage || getComputedStyle(root).getPropertyValue('--snowdrift-veil').trim()) {
+      return
+    }
+
+    told = true
+    console.warn('[snowdrift] a terminal skin named "snowdrift" is painted instead of this theme')
+    host.notify({
+      kind: 'warning',
+      title: 'Snowdrift is hidden by a terminal skin',
+      message: 'A terminal skin named "snowdrift" is painted instead of this theme. Set display.skin back to default in config.yaml, restart Hermes, then pick Snowdrift under Settings → Appearance.'
+    })
+  }
 
   const sync = () => {
     pending = 0
@@ -1872,6 +1911,7 @@ function snowfall(snow) {
 
     if (active && !stage) {
       stage = createStage(snow)
+      check ||= setTimeout(hidden, 2000)
     } else if (!active && stage) {
       stage.destroy()
       stage = null
@@ -1895,6 +1935,7 @@ function snowfall(snow) {
     stop() {
       observer.disconnect()
       cancelAnimationFrame(pending)
+      clearTimeout(check)
       stage?.destroy()
       stage = null
     }

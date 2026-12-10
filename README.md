@@ -13,7 +13,7 @@
   By day, the same hills sit under an overcast morning sky.
   Flakes that reach the message box stay there and build into a drift, and you can brush it off with the pointer.
 
-  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.2</sub>
+  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.3</sub>
 
   <br /><br />
 
@@ -102,6 +102,10 @@ To go back to the stock look, type `/skin nous`.
 - **Hermes's own lettering.** Snowdrift keeps the app's fonts.
 - **Nothing leaves your machine.** The plugin is one file with no images, no fonts and no network requests.
 - **Yours to tune.** The numbers at the top of [`desktop/plugin.js`](desktop/plugin.js) (`SNOW`) set how much snow falls, how deep the drift gets, the frame rate, and how long the snow keeps falling when you are away (`lull: 0` never stops it).
+
+## If the scene does not show
+
+If you get the drift on the message box but plain stock colours and no night scene behind it, Hermes is painting a terminal skin called `snowdrift` in place of this theme. That happens when `display.skin` in `~/.hermes/config.yaml` is set to `snowdrift`, or a `snowdrift.yaml` sits in `~/.hermes/skins/`: Hermes looks a name up among terminal skins before plugin themes. Set `display.skin` back to `default`, restart Hermes Desktop, and pick **Snowdrift** from the theme picker. From 0.1.3 the theme tells you when this is the case.
 
 ## Update or remove
 
