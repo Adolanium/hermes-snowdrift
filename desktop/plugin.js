@@ -38,6 +38,19 @@ import { host, PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
 const PLUGIN = { id: 'snowdrift', name: 'Snowdrift' }
 
 const NAME = 'snowdrift'
+const VERSION = '0.1.6'
+
+// What the sky did, with seconds since the plugin loaded. The console of a
+// packaged app is hard to reach, so the palette's "Copy sky report" hands this
+// over instead. The first lines and the newest ones are kept.
+const journal = []
+const jot = text => {
+  journal.push(`${(performance.now() / 1000).toFixed(1)}s ${text}`)
+
+  if (journal.length > 90) {
+    journal.splice(30, 1)
+  }
+}
 
 // The theme itself, or an accent retint of it: picking an accent colour renames
 // the active theme to `snowdrift-accent-<hex>`.
@@ -626,7 +639,8 @@ function skyCore(canvas, cfg, tell) {
     upload()
   }
 
-  const draw = () => {
+  // `bare` is the scene alone at full strength, for reading back.
+  const draw = (bare = false) => {
     if (lost || !scene || !flakes) {
       return
     }
@@ -641,10 +655,10 @@ function skyCore(canvas, cfg, tell) {
     gl.bindTexture(gl.TEXTURE_2D, texture)
     gl.uniform1i(scene.at.uScene, 0)
     gl.uniform3fv(scene.at.uGround, ground)
-    gl.uniform1f(scene.at.uDim, picture ? sceneDim : 0)
+    gl.uniform1f(scene.at.uDim, picture ? (bare ? 1 : sceneDim) : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
-    if (!count) {
+    if (!count || bare) {
       return
     }
 
@@ -669,6 +683,22 @@ function skyCore(canvas, cfg, tell) {
   const settle = () => {
     sceneDim = sceneTarget
     fallDim = fallTarget
+  }
+
+  // Whether the frame just drawn holds a picture: the scene has many colours
+  // in it, bare ground has one. An upload that raised no error proves less.
+  const varied = () => {
+    const px = new Uint8Array(4)
+    let low = 765
+    let high = 0
+
+    for (let i = 0; i < 36; i++) {
+      gl.readPixels(Math.floor((((i % 6) + 0.5) / 6) * canvas.width), Math.floor(((Math.floor(i / 6) + 0.5) / 6) * canvas.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+      low = Math.min(low, px[0] + px[1] + px[2])
+      high = Math.max(high, px[0] + px[1] + px[2])
+    }
+
+    return high - low
   }
 
   // Woken on the display's own beat so frames are evenly spaced, but it draws
@@ -739,6 +769,7 @@ function skyCore(canvas, cfg, tell) {
       upload()
 
       const ok = !lost && gl.getError() === gl.NO_ERROR
+      let spread = 0
 
       // drawn here and now: a frame that is due may be a long time coming in
       // a window that is not being shown
@@ -746,9 +777,14 @@ function skyCore(canvas, cfg, tell) {
         settle()
       }
 
+      if (ok) {
+        draw(true)
+        spread = varied()
+      }
+
       draw()
 
-      tell({ shown: turn, ok })
+      tell({ shown: turn, ok, spread })
     },
     size(width, height, ratio) {
       w = width
@@ -834,10 +870,13 @@ function createSky(layer, heard) {
   let width = 0
   let height = 0
   let tries = 0
+  let starts = 0
+  let dead = 0 // times in a row that no sky could be started at all
   let round = 0
   let wait = 0
   let gone = false
   let up = false // drawing, as far as anyone can tell
+  let peek = null
 
   // A canvas that was handed to a worker cannot be drawn on again, so every
   // attempt gets a new one.
@@ -852,6 +891,7 @@ function createSky(layer, heard) {
   const begin = () => {
     const mine = ++round
 
+    starts++
     mount()
 
     try {
@@ -859,12 +899,13 @@ function createSky(layer, heard) {
       const offscreen = canvas.transferControlToOffscreen()
       worker = new Worker(url)
       worker.onmessage = event => mine === round && hear(event.data)
-      worker.onerror = () => mine === round && fail()
+      worker.onerror = event => mine === round && fail(`worker error: ${event?.message ?? 'unknown'}`)
       worker.postMessage({ type: 'init', args: [offscreen, cfg] }, [offscreen])
-      wait = setTimeout(() => mine === round && fail(), 4000)
-    } catch {
+      wait = setTimeout(() => mine === round && fail('no word from the worker in 4 s'), 4000)
+      jot(`sky ${starts}: worker started${document.hidden ? ', window hidden' : ''}`)
+    } catch (error) {
       tries = Infinity // workers are not to be had here at all
-      fail()
+      fail(`no worker: ${error}`)
     }
   }
 
@@ -876,19 +917,21 @@ function createSky(layer, heard) {
     clearTimeout(wait)
 
     if (!message.ready) {
-      return fail()
+      return fail('the worker got no WebGL context')
     }
 
     up = true
+    dead = 0
+    jot(`sky ${starts}: worker drawing`)
 
-    if (tries) {
+    if (starts > 1) {
       heard({ reborn: true })
     }
   }
 
   // The sky could not start. A new worker a moment later usually can; failing
   // that it is drawn on the page itself, and without WebGL not at all.
-  const fail = () => {
+  const fail = why => {
     clearTimeout(wait)
     round++
     up = false
@@ -898,6 +941,8 @@ function createSky(layer, heard) {
     if (gone) {
       return
     }
+
+    jot(`sky ${starts}: ${why}`)
 
     if (++tries <= 3) {
       wait = setTimeout(begin, 500 * tries)
@@ -909,16 +954,32 @@ function createSky(layer, heard) {
 
     try {
       local = skyCore(canvas, cfg, heard)
-    } catch {
+    } catch (error) {
+      jot(`sky on the page: ${error}`)
       local = null
     }
 
     if (local) {
       up = true
+      dead = 0
+      jot('sky on the page: drawing')
       // not from inside the stage's own setup, which may be what called this
       wait = setTimeout(() => heard({ reborn: true }))
-    } else {
-      console.warn('[snowdrift] WebGL is not available, so the sky stays plain')
+
+      return
+    }
+
+    // No WebGL anywhere just now. An app that is still bringing its GPU up
+    // says the same as a machine that has none, so ask again later, a few
+    // times and further and further apart, before settling for a plain sky.
+    if (++dead === 1) {
+      console.warn('[snowdrift] WebGL is not available, so the sky stays plain for now')
+    }
+
+    if (dead <= 8) {
+      jot(`no WebGL, try ${dead}; asking again in ${5 * 2 ** (dead - 1)} s`)
+      tries = 0
+      wait = setTimeout(begin, 5000 * 2 ** (dead - 1))
     }
   }
 
@@ -1012,6 +1073,47 @@ function createSky(layer, heard) {
       tries++
       begin()
     },
+    // The last resort: the sky drawn on the page itself, where nothing is
+    // handed to a worker and the canvas is shown like any other.
+    home() {
+      if (local || gone) {
+        return
+      }
+
+      tries = Infinity
+      fail('given up on the worker')
+    },
+    mode: () => (local ? 'on the page' : worker ? (up ? 'worker' : 'worker, starting') : 'none'),
+    // What the page itself can see of the sky: a canvas drawn by a worker
+    // still hands the page its last frame. The answer is how far apart its
+    // darker and lighter parts are, leaving out the extremes at both ends so
+    // that flakes over bare ground still read as one colour. Null where it
+    // cannot be told (a sky on the page keeps no frame to read).
+    look() {
+      if (!worker || !up) {
+        return null
+      }
+
+      try {
+        peek ||= document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+        peek.canvas.width = 48
+        peek.canvas.height = 32
+        peek.drawImage(canvas, 0, 0, 48, 32)
+
+        const { data } = peek.getImageData(0, 0, 48, 32)
+        const sums = []
+
+        for (let i = 0; i < data.length; i += 4) {
+          sums.push(data[i] + data[i + 1] + data[i + 2])
+        }
+
+        sums.sort((a, b) => a - b)
+
+        return sums[Math.floor(sums.length * 0.9)] - sums[Math.floor(sums.length * 0.1)]
+      } catch {
+        return null
+      }
+    },
     destroy() {
       gone = true
       clearTimeout(wait)
@@ -1029,6 +1131,11 @@ function createSky(layer, heard) {
 
 // Room around a drift in its cached picture: for the glow at the sides, and
 // for the deepest snow plus its glow above the box.
+// The darker and lighter parts of a frame that holds the scene are well apart
+// (r + g + b, 0 to 765): 21 at the least, for the night dimmed behind a chat.
+// Bare ground is one colour, and reads 0.
+const FLAT = 8
+
 const PAD = 28
 const RISE = Math.ceil(SNOW.depth * 1.9) + 26
 const FOOT = 6
@@ -1064,6 +1171,10 @@ function createStage(snow) {
 
   let painted = 0 // counts the scene's repaints, so a slow one never replaces a newer one
   let landed = 0 // the last repaint the sky said it is showing
+  let landedAt = 0
+  let checked = 0 // the last repaint the page looked for on the sky's canvas itself
+  let doubts = 0 // times the page saw bare ground where the sky said the scene was
+  let shownAt = 0 // when the window last came into view
   let askedAt = 0
   let retries = 0
   let reached = '' // how far the newest scene got on its way to the sky
@@ -1081,10 +1192,15 @@ function createStage(snow) {
       return
     }
 
-    if (message.ok) {
+    // The sky's word is what it read back from its own frame, not that the
+    // upload raised no error: bare ground reads as one colour.
+    if (message.ok && message.spread >= FLAT) {
+      jot(`scene ${painted}: in the sky's frame (spread ${message.spread})`)
       landed = painted
+      landedAt = performance.now()
       retries = 0
     } else {
+      jot(`scene ${painted}: not in the sky's frame (${message.ok ? `spread ${message.spread}` : 'upload failed'})`)
       console.warn('[snowdrift] the sky could not take the scene')
     }
   })
@@ -1198,6 +1314,7 @@ function createStage(snow) {
     // chat loads) must not share one canvas while the first is still being read
     const turn = ++painted
     askedAt = performance.now()
+    jot(`scene ${turn}: painting ${Math.round(W * skyDpr)}x${Math.round(H * skyDpr)} as ${plain ? 'pixels' : 'a bitmap'}`)
     const picture = document.createElement('canvas')
     const scene = picture.getContext('2d', { willReadFrequently: plain })
 
@@ -1212,7 +1329,10 @@ function createStage(snow) {
     scene.setTransform(skyDpr, 0, 0, skyDpr, 0, 0)
     paintScene(scene, W, H, dark, !landing)
     sky
-      .show(picture, turn, () => turn === painted, plain, where => turn === painted && (reached = where))
+      .show(picture, turn, () => turn === painted, plain, where => {
+        jot(`scene ${turn}: ${where}`)
+        turn === painted && (reached = where)
+      })
       .then(() => {
         picture.width = picture.height = 0
       })
@@ -1888,20 +2008,42 @@ function createStage(snow) {
 
     // The sky has not said it is showing the newest scene (seen on some
     // launches, and when the theme is switched on in a running app). Send it
-    // again, as plain pixels every other time, once to a new sky, and less
-    // and less often: whatever held it up may take a while to pass.
-    if (sky?.up() && landed !== painted && retries < 12 && now - askedAt > Math.min(30000, 1500 * 2 ** retries)) {
+    // again, as plain pixels every third time; the third try starts a new
+    // sky, and the fifth, some 20 s in, moves the sky onto the page, where
+    // nothing is handed over. After that it is sent less and less often:
+    // whatever held it up may take a while to pass.
+    if (sky?.up() && landed !== painted && retries < 14 && now - askedAt > Math.min(30000, 1500 * 1.5 ** retries)) {
       if (!retries) {
         console.warn(`[snowdrift] the scene has not reached the sky (${reached}); sending it again`)
       }
 
       retries++
+      jot(`scene ${painted}: not landed (${reached}), retry ${retries}`)
 
       if (retries === 3) {
         askedAt = now
         sky.again()
+      } else if (retries === 5) {
+        askedAt = now
+        sky.home()
       } else {
-        repaintScene(retries % 2 === 1)
+        repaintScene(retries % 3 === 1)
+      }
+    } else if (sky?.up() && landed === painted && checked !== painted && now - landedAt > 1500 && now - shownAt > 1500) {
+      // The sky says the scene is in its frames. Look at what its canvas
+      // really holds, once per scene: if that is bare ground, the frames are
+      // not arriving, and a new sky is what has been seen to cure it. If the
+      // new one fares no better, the sky moves onto the page for good.
+      const spread = sky.look()
+
+      checked = painted
+      jot(`scene ${painted}: the page sees ${spread === null ? 'nothing it can read' : `spread ${spread}`}`)
+
+      if (spread !== null && spread < FLAT && doubts < 2) {
+        doubts++
+        console.warn(`[snowdrift] the sky says it shows the scene, but its canvas is bare; ${doubts === 1 ? 'starting a new sky' : 'drawing the sky on the page'}`)
+        askedAt = now
+        doubts === 1 ? sky.again() : sky.home()
       }
     }
 
@@ -1938,6 +2080,7 @@ function createStage(snow) {
     still()
 
     if (running) {
+      shownAt = performance.now()
       last = performance.now()
       idle = setInterval(rest, 250)
       sky?.call('start')
@@ -1997,6 +2140,7 @@ function createStage(snow) {
     seen = performance.now()
   }
 
+  const noteVisibility = () => jot(`window ${document.hidden ? 'hidden' : 'visible'}`)
   const listen = { capture: true, passive: true }
 
   window.addEventListener('resize', resize)
@@ -2008,6 +2152,7 @@ function createStage(snow) {
   window.addEventListener('keydown', onKey, listen)
   window.addEventListener('wheel', present, listen)
   document.addEventListener('visibilitychange', play)
+  document.addEventListener('visibilitychange', noteVisibility)
   motion.addEventListener('change', play)
 
   landing = !root.hasAttribute('data-route-covered') && document.querySelector(EMPTY_MARK) !== null
@@ -2015,12 +2160,25 @@ function createStage(snow) {
   resize()
   play()
 
+  jot(`stage: ${Math.round(W)}x${Math.round(H)} @${dpr}, ${dark ? 'dark' : 'light'}, ${document.hidden ? 'hidden' : 'visible'}${motion.matches ? ', reduced motion' : ''}`)
+
   return {
     // Light/dark changed: take the other inks.
     refresh() {
       if (root.classList.contains('dark') !== dark) {
         repaint()
       }
+    },
+    // Where things stand, for the sky report.
+    report() {
+      const spread = sky?.look() ?? null
+
+      return [
+        `window ${Math.round(W)}x${Math.round(H)} @${dpr}, ${dark ? 'dark' : 'light'}, ${document.hidden ? 'hidden' : 'visible'}, ${focused ? 'focused' : 'not focused'}${motion.matches ? ', reduced motion' : ''}`,
+        `sky: ${sky ? sky.mode() : 'none'}; snow ${enabled ? (snowing ? 'falling' : 'in a lull') : 'off'}`,
+        `scene: ${painted} painted, ${landed} landed (${reached}), ${retries} retries, ${doubts} doubts`,
+        `the page sees: ${spread === null ? 'nothing it can read' : `spread ${spread}`} (under ${FLAT} is bare ground)`
+      ].join('\n')
     },
     // The snow turned on or off. Off clears what has settled, so it starts
     // again from a bare box.
@@ -2057,6 +2215,7 @@ function createStage(snow) {
       window.removeEventListener('wheel', present, listen)
       sizes.disconnect()
       document.removeEventListener('visibilitychange', play)
+      document.removeEventListener('visibilitychange', noteVisibility)
       motion.removeEventListener('change', play)
       sky?.destroy()
       back.remove()
@@ -2120,6 +2279,15 @@ function snowfall(snow) {
       snow = on
       stage?.snow(on)
     },
+    report: () =>
+      [
+        `Snowdrift ${VERSION} sky report, ${(performance.now() / 1000).toFixed(1)}s after load`,
+        navigator.userAgent,
+        `theme "${root.dataset.hermesTheme ?? ''}", shell "${root.dataset.shell ?? ''}", veil "${getComputedStyle(root).getPropertyValue('--snowdrift-veil').trim()}"`,
+        stage ? stage.report() : 'no stage: the theme is not active',
+        '',
+        ...journal
+      ].join('\n'),
     stop() {
       observer.disconnect()
       cancelAnimationFrame(pending)
@@ -2348,6 +2516,43 @@ export default {
           snow = !snow
           ctx.storage.set('snow', snow)
           fall.snow(snow)
+        }
+      }
+    })
+    // A packaged app's console is hard to get at, so what the sky did goes to
+    // the clipboard on request. Nothing is sent anywhere.
+    ctx.register({
+      id: 'report',
+      area: PALETTE_AREA,
+      data: {
+        id: `${NAME}.report`,
+        label: 'Snowdrift: Copy sky report',
+        keywords: ['snowdrift', 'sky', 'scene', 'report', 'diagnostics', 'debug'],
+        run: () => {
+          const text = fall.report()
+
+          const copied = () => host.notify({ kind: 'success', title: 'Sky report copied', message: 'Paste it into the issue.' })
+
+          // the older way, for when the palette has taken the focus the clipboard asks for
+          const byHand = () => {
+            const field = document.createElement('textarea')
+
+            field.value = text
+            field.style.cssText = 'position:fixed;left:0;top:0;opacity:0;'
+            document.body.append(field)
+            field.select()
+
+            const done = document.execCommand('copy')
+
+            field.remove()
+
+            done
+              ? copied()
+              : host.notify({ kind: 'warning', title: 'Sky report', message: 'The clipboard could not be reached. The report is in the console (Ctrl Shift I).' })
+          }
+
+          console.info(text)
+          navigator.clipboard.writeText(text).then(copied, byHand)
         }
       }
     })

@@ -13,7 +13,7 @@
   By day, the same hills sit under an overcast morning sky.
   Flakes that reach the message box stay there and build into a drift, and you can brush it off with the pointer.
 
-  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.5</sub>
+  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.6</sub>
 
   <br /><br />
 
@@ -107,7 +107,9 @@ To go back to the stock look, type `/skin nous`.
 
 If you get the drift on the message box but plain stock colours and no night scene behind it, Hermes is painting a terminal skin called `snowdrift` in place of this theme. That happens when `display.skin` in `~/.hermes/config.yaml` is set to `snowdrift`, or a `snowdrift.yaml` sits in `~/.hermes/skins/`: Hermes looks a name up among terminal skins before plugin themes. Set `display.skin` back to `default`, restart Hermes Desktop, and pick **Snowdrift** from the theme picker. From 0.1.3 the theme tells you when this is the case.
 
-If the colours are Snowdrift's (pale blue by day, navy at night) and snow falls but the hills and the moon are missing, switch to another theme and back, or quit Hermes Desktop fully and open it again. From 0.1.5 the theme keeps sending the scene until the sky shows it, and starts the sky afresh if it has to. When that happens the console (Ctrl Shift I) carries a line starting `[snowdrift] the scene has not reached the sky`, which is worth pasting into an issue.
+If the colours are Snowdrift's (pale blue by day, navy at night) and snow falls but the hills and the moon are missing, switch to another theme and back, or quit Hermes Desktop fully and open it again. The theme keeps sending the scene until the sky shows it. From 0.1.6 it also checks the sky's canvas itself, starts the sky afresh when the scene is not on it, and as a last resort draws the sky without a worker.
+
+If it still stays plain, open the command palette (Ctrl K) and run **Snowdrift: Copy sky report**. It copies a short record of what the sky did since the app started (sizes, timings, which step failed, and your browser engine's version string; no chat content) to the clipboard, which is worth pasting into an issue. Nothing is sent anywhere.
 
 ## Update or remove
 
