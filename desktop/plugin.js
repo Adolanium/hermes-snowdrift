@@ -1216,7 +1216,7 @@ function createStage(snow) {
   let loose = [] // snow knocked off a drift: clumps that fall, powder that hangs
   const drifts = new Map() // message box element -> its drift
   // a box that changes size (a draft growing a line) is followed at once
-  const sizes = new ResizeObserver(() => wake())
+  const sizes = new ResizeObserver(() => (running ? wake() : idle && rest()))
   let shown = []
   let landing = false
   let fall = 1 // how thick the snowfall is: thinner behind text
@@ -1608,6 +1608,34 @@ function createStage(snow) {
     }
   }
 
+  // The boxes move (a growing draft, a layout change), and the drift with them.
+  // False while the box is folded away.
+  const follow = (d, scale) => {
+    const ledge = ledgeOf(d.el)
+    const rect = layoutRect(ledge.rect, scale)
+
+    // Folded away under another page the box measures nothing. Its snow waits
+    // for it: shaped to that, the drift would come back as two columns wide.
+    if (rect.width < 120) {
+      return false
+    }
+
+    if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w || ledge.el !== d.on) {
+      const reshape = rect.width !== d.w || ledge.el !== d.on
+
+      d.on = ledge.el
+      shapeDrift(d, rect, reshape ? parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0 : d.radius)
+      frontDirty = true
+      wake()
+
+      if (reshape) {
+        touch(d, true)
+      }
+    }
+
+    return true
+  }
+
   /* One step of time */
 
   const step = dt => {
@@ -1617,28 +1645,9 @@ function createStage(snow) {
     const scale = pageScale()
 
     for (const d of shown) {
-      // the boxes move (a growing draft, a layout change): follow them, every
-      // frame for as long as they keep moving
-      const ledge = ledgeOf(d.el)
-      const rect = layoutRect(ledge.rect, scale)
-
-      // Folded away under another page the box measures nothing. Its snow waits
-      // for it: shaped to that, the drift would come back as two columns wide.
-      if (rect.width < 120) {
+      // every frame, for as long as its box keeps moving
+      if (!follow(d, scale)) {
         continue
-      }
-
-      if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w || ledge.el !== d.on) {
-        const reshape = rect.width !== d.w || ledge.el !== d.on
-
-        d.on = ledge.el
-        shapeDrift(d, rect, reshape ? parseFloat(getComputedStyle(ledge.el).borderTopLeftRadius) || 0 : d.radius)
-        frontDirty = true
-        wake()
-
-        if (reshape) {
-          touch(d, true)
-        }
       }
 
       // Snow arrives at the rate the flakes cross this ledge. Which flake it
@@ -2054,7 +2063,32 @@ function createStage(snow) {
       }
     }
 
+    const wasLanding = landing
+
     look()
+
+    // With motion reduced nothing moves by itself, but the picture still has to
+    // be the right one: the drift goes where its box goes, and the scene dims
+    // when a chat opens. It is painted again only when one of them changed.
+    if (!running) {
+      if (landing !== wasLanding) {
+        sky?.call('hold')
+      }
+
+      const scale = pageScale()
+
+      for (const d of shown) {
+        follow(d, scale)
+      }
+
+      if (frontDirty) {
+        frontDirty = false
+        paintFront()
+      }
+
+      return
+    }
+
     checkPresence(now)
 
     if (raf) {
@@ -2084,6 +2118,11 @@ function createStage(snow) {
     raf = idle = 0
     running = !motion.matches && !document.hidden
     snowing = enabled && snowing
+
+    if (motion.matches) {
+      loose.length = 0 // or what was in the air would hang there
+    }
+
     still()
 
     if (running) {
@@ -2094,6 +2133,11 @@ function createStage(snow) {
       wake()
     } else {
       sky?.call('hold')
+
+      // with motion reduced the box is still followed; hidden, nothing is
+      if (!document.hidden) {
+        idle = setInterval(rest, 250)
+      }
     }
   }
 
