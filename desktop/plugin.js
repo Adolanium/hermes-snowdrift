@@ -1933,6 +1933,7 @@ function createStage(snow) {
   const paintFront = () => {
     if (!fit()) {
       loose.length = 0
+      wide = false // nothing on the layer, so nothing left to wipe
       return
     }
 
