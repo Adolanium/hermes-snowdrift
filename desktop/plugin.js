@@ -1622,6 +1622,12 @@ function createStage(snow) {
       const ledge = ledgeOf(d.el)
       const rect = layoutRect(ledge.rect, scale)
 
+      // Folded away under another page the box measures nothing. Its snow waits
+      // for it: shaped to that, the drift would come back as two columns wide.
+      if (rect.width < 120) {
+        continue
+      }
+
       if (rect.left !== d.x || rect.top !== d.y || rect.width !== d.w || ledge.el !== d.on) {
         const reshape = rect.width !== d.w || ledge.el !== d.on
 
