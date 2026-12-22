@@ -373,6 +373,8 @@ function paintScene(g, w, h, dark, quiet) {
 }
 
 const SPREAD = 7 // columns a settling flake spreads over, each side
+const GROW = 85 // s of snowfall before a new drift may lie along the whole box
+const FINE = 4 // times as many landings while it grows, each of half the snow
 const HEAP = SNOW.depth * 1.55 // px, the highest a pushed-up heap gets: about a full drift, so it stays clear of the words above
 
 /* ── The drift on a message box ──────────────────────────────────────────── */
@@ -380,10 +382,14 @@ const HEAP = SNOW.depth * 1.55 // px, the highest a pushed-up heap gets: about a
 // Heights are kept per column, measured up from the box's top edge. At the
 // rounded corners that edge curves down (`drop`), and snow cannot rest where it
 // is steep (`hold` goes to 0).
+//
+// A new box is bare. Snow does not take everywhere at once: a few sheltered
+// places hold it first (`order` 0 is the most sheltered, 1 the most open), and
+// spread until they meet. `age` counts the snowfall a drift has had.
 function makeDrift(el) {
   const seed = Math.random() * 1000
 
-  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0, load: 0, hand: 0, seen: null, drawn: 0 }
+  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, order: null, age: 0, stirred: 0, crumbs: [], soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0, load: 0, hand: 0, seen: null, drawn: 0 }
 }
 
 function shapeDrift(d, rect, radius) {
@@ -401,6 +407,7 @@ function shapeDrift(d, rect, radius) {
   const h = new Float32Array(n)
   const drop = new Float32Array(n)
   const limit = new Float32Array(n)
+  const order = new Float32Array(n)
 
   for (let i = 0; i < n; i++) {
     const lx = (i + 0.5) * SNOW.col
@@ -414,15 +421,24 @@ function shapeDrift(d, rect, radius) {
     // The lumps are placed by share of the width, so they stay put on a resize.
     const along = (i / n) * 14
     limit[i] = SNOW.depth * (0.5 + 0.9 * fbm1(along + d.seed)) * hold
-    // a new box starts with a dusting; a resized one keeps its snow
-    h[i] = old ? old[Math.min(d.n - 1, Math.floor((i / n) * d.n))] : limit[i] * (0.34 + 0.3 * fbm1(along * 1.6 + d.seed + 40))
+    order[i] = fbm1(along * 0.9 + d.seed + 80)
+    // a resized box keeps its snow
+    h[i] = old ? old[Math.min(d.n - 1, Math.floor((i / n) * d.n))] : 0
   }
+
+  // by rank, so that every box fills at the same pace, however its noise fell
+  const ranked = [...order.keys()].sort((a, b) => order[a] - order[b])
+
+  ranked.forEach((i, place) => {
+    order[i] = place / (n - 1)
+  })
 
   d.n = n
   d.radius = radius
   d.h = h
   d.drop = drop
   d.limit = limit
+  d.order = order
   d.glints = Array.from({ length: Math.round(rect.width / 26) }, () => ({
     at: Math.random(),
     deep: 0.15 + Math.random() * 0.6,
@@ -431,10 +447,31 @@ function shapeDrift(d, rect, radius) {
   }))
 }
 
+// How deep a column can get by now.
+function holds(d, i) {
+  if (d.age >= GROW) {
+    return d.limit[i]
+  }
+
+  const t = clamp((0.04 + (d.age / GROW) * 1.56 - d.order[i]) / 0.6, 0, 1)
+
+  return d.limit[i] * t * t * (3 - 2 * t)
+}
+
+// A drift that is simply there, for when nothing will fall to build one.
+function lay(d) {
+  for (let i = 0; i < d.n; i++) {
+    d.h[i] = Math.max(d.h[i], d.limit[i] * (0.34 + 0.3 * fbm1((i / d.n) * 22.4 + d.seed + 40)))
+  }
+
+  d.age = GROW
+  d.crumbs = []
+}
+
 // A flake lands: its snow spreads over a few columns. Fuller columns hold less,
 // so a deep drift stops growing.
 function settle(d, i, amount) {
-  const room = 1 - d.h[i] / Math.max(d.limit[i], 0.001)
+  const room = 1 - d.h[i] / Math.max(holds(d, i), 0.001)
 
   if (room <= 0 || Math.random() > room * 1.6) {
     return false
@@ -447,11 +484,35 @@ function settle(d, i, amount) {
     const j = i + k
 
     if (j >= 0 && j < d.n) {
-      d.h[j] += dh * (SPREAD - Math.abs(k))
+      const part = dh * (SPREAD - Math.abs(k))
+
+      // while the drift is young its patches keep to their size
+      d.h[j] += d.age < GROW ? clamp(holds(d, j) + 0.4 - d.h[j], 0, part) : part
     }
   }
 
   return true
+}
+
+// Snow on a box that is still filling up. A flake that finds no hold where it
+// lands is carried along to where it does; now and then one stays where it is,
+// on its own, until the snow around has covered it.
+function gather(d, amount) {
+  for (let tries = 0; tries < 6; tries++) {
+    const i = Math.floor(Math.random() * d.n)
+
+    if (holds(d, i) > 0.4 && settle(d, i, amount)) {
+      return true
+    }
+
+    if (!tries && d.limit[i] > 0 && d.h[i] < 0.3 && d.crumbs.length < d.w / 28 && Math.random() < 0.2) {
+      d.crumbs.push({ at: (i + Math.random()) / d.n, r: rand(0.7, 1.4) })
+
+      return true
+    }
+  }
+
+  return false
 }
 
 /* ── The sky: one opaque WebGL canvas ────────────────────────────────────── */
@@ -1293,6 +1354,7 @@ function createStage(snow) {
 
     if (disturbed) {
       d.awake = 40
+      d.stirred = clock
       wake()
     } else {
       d.awake = Math.max(d.awake, 2)
@@ -1518,6 +1580,13 @@ function createStage(snow) {
         taken += cut * SNOW.col
         sum += (base - d.h[i] - cut / 2) * cut
       }
+    }
+
+    const left = d.crumbs.filter(c => Math.hypot(d.x + c.at * d.w - x, d.y - y) > radius)
+
+    if (left.length < d.crumbs.length) {
+      d.crumbs = left
+      touch(d, false)
     }
 
     return { taken, from: sum / (taken / SNOW.col) }
@@ -1853,6 +1922,12 @@ function createStage(snow) {
         touch(d, true)
       }
 
+      // with motion reduced it is there from the start
+      if (d.age < GROW && motion.matches) {
+        lay(d)
+        touch(d, true)
+      }
+
       shown.push(d)
     }
 
@@ -1950,12 +2025,19 @@ function createStage(snow) {
 
       // Snow arrives at the rate the flakes cross this ledge. Which flake it
       // was does not matter: it lands at a random spot along the box.
-      d.owed += flux * d.w * dt * fall
+      // A box that is still filling up also catches the snow too fine to see
+      // falling, so it is full about as soon as if it had not started bare.
+      const young = d.age < GROW
+
+      d.owed += flux * d.w * dt * fall * (young ? FINE : 1)
+      d.age += dt * fall
 
       while (d.owed >= 1) {
         d.owed -= 1
 
-        if (settle(d, Math.floor(Math.random() * d.n), SNOW.flake * (0.5 + rand(SNOW.landFrom, 1)))) {
+        const amount = SNOW.flake * (0.5 + rand(SNOW.landFrom, 1))
+
+        if (young ? gather(d, amount / 2) : settle(d, Math.floor(Math.random() * d.n), amount)) {
           touch(d, false)
         }
       }
@@ -2026,8 +2108,9 @@ function createStage(snow) {
         d.dirty = true
         frontDirty = true
 
-        // sliding snow keeps the drift awake; a flake bedding in does not
-        if (d.awake > 2) {
+        // sliding snow keeps the drift awake; a flake bedding in does not, and
+        // on a growing drift, where many land, that takes a limit
+        if (d.awake > 2 && clock - d.stirred < 1.5) {
           d.awake = 40
         }
       }
@@ -2134,9 +2217,31 @@ function createStage(snow) {
       frontDirty = true
     }
 
-    if (!d.any) {
-      return
+    if (d.any) {
+      paintBody(d, g)
     }
+
+    // the flakes lying on their own, until the snow around has covered them
+    d.crumbs = d.crumbs.filter(c => soft[Math.floor(c.at * n)] < c.r * 1.5)
+
+    for (const c of d.crumbs) {
+      g.fillStyle = `rgba(${ink.loose}, 0.9)`
+      g.beginPath()
+      g.arc(c.at * n * SNOW.col, drop[Math.floor(c.at * n)] - c.r * 0.6, c.r, 0, 6.2832)
+      g.fill()
+
+      if (ink.looseLine) {
+        g.strokeStyle = ink.looseLine
+        g.lineWidth = 0.6
+        g.stroke()
+      }
+    }
+
+    d.any ||= d.crumbs.length > 0
+  }
+
+  const paintBody = (d, g) => {
+    const { drop, n, soft } = d
 
     g.beginPath()
 
@@ -2192,6 +2297,27 @@ function createStage(snow) {
     }
 
     g.stroke()
+    g.restore()
+
+    // Where the snow thins out it fades away, glow and outline with it, or bare
+    // box would carry a line and every patch would end in a step.
+    const at = i => Math.round((PAD + i * SNOW.col) * dpr) / dpr - PAD
+
+    g.save()
+    g.globalCompositeOperation = 'destination-out'
+
+    for (let i = 0; i < n; i++) {
+      const gone = 1 - clamp(soft[i] / 2.4, 0, 1)
+
+      if (gone > 0) {
+        const from = i ? at(i) : -PAD
+        const to = i < n - 1 ? at(i + 1) : Math.ceil(d.w) + PAD
+
+        g.globalAlpha = gone * gone
+        g.fillRect(from, -RISE, to - from, RISE + FOOT)
+      }
+    }
+
     g.restore()
 
     // A few crystals catching the light. They are part of the picture, so they
