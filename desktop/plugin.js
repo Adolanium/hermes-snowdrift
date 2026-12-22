@@ -364,6 +364,7 @@ function paintScene(g, w, h, dark, quiet) {
 }
 
 const SPREAD = 7 // columns a settling flake spreads over, each side
+const HEAP = SNOW.depth * 1.55 // px, the highest a pushed-up heap gets: about a full drift, so it stays clear of the words above
 
 /* ── The drift on a message box ──────────────────────────────────────────── */
 
@@ -373,7 +374,7 @@ const SPREAD = 7 // columns a settling flake spreads over, each side
 function makeDrift(el) {
   const seed = Math.random() * 1000
 
-  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0 }
+  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0, load: 0, hand: 0, seen: null, drawn: 0 }
 }
 
 function shapeDrift(d, rect, radius) {
@@ -1236,7 +1237,8 @@ function createStage(snow) {
   let snowing = enabled // false in a lull: nothing falls and nothing is drawn
   let seen = performance.now() // the last sign of someone using Hermes
   let paintedAt = 0
-  const pointer = { x: -999, y: -999, vx: 0, vy: 0, t: 0, down: false, seen: false }
+  const pointer = { x: -999, y: -999, vx: 0, vy: 0, t: 0, down: false, seen: false, way: 1 } // way: the side it pushes to
+  const trail = [] // where it was in the last tenth of a second
 
   // The page's own frames are spent on the drift only while something is
   // moving: snow being brushed, sliding or falling, or the box itself. The
@@ -1384,9 +1386,75 @@ function createStage(snow) {
 
   /* Touching the drift */
 
+  // What a slow hand has taken runs out ahead of it over a few frames, not in
+  // lumps. It lies as a hill, highest just in front of the hand, and reaches as
+  // far as it must to hold the snow. What the box has no room for falls.
+  const plough = (d, dt) => {
+    const amount = d.load < 1 ? d.load : d.load * (1 - Math.exp(-dt / 0.045))
+    const way = pointer.way
+    const first = Math.round((d.hand + way * SNOW.brush - d.x) / SNOW.col)
+
+    // how much more column k ahead of the hand may take, in a hill this long
+    const space = (k, reach) => {
+      const j = first + way * k
+
+      if (j < 0 || j >= d.n) {
+        return 0
+      }
+
+      const limit = d.limit[j]
+      const top = (HEAP * 0.5 + limit * 0.55) * Math.min(1, limit / 12) // the lumps of the drift show in its back
+      const rest = Math.min(d.h[j], limit)
+      const far = k / reach
+
+      return Math.max(0, lerp(top, rest, far * far) * Math.min(1, (k + 1) / 16) - d.h[j])
+    }
+
+    const roomIn = reach => {
+      let room = 0
+
+      for (let k = 0; k < reach; k++) {
+        room += space(k, reach) * SNOW.col
+      }
+
+      return room
+    }
+
+    let reach = 20
+    let room = roomIn(reach)
+
+    while (room < amount && reach < d.n * 2) {
+      reach *= 1.2
+      room = roomIn(reach)
+    }
+
+    const share = Math.min(1, amount / Math.max(room, 0.001))
+
+    for (let k = 0; k < reach; k++) {
+      const more = space(k, reach) * share
+
+      if (more > 0) {
+        d.h[first + way * k] += more
+      }
+    }
+
+    d.load -= amount
+    crumble(d.hand + way * SNOW.brush, d.y - SNOW.depth, amount - room * share)
+    touch(d, true)
+  }
+
+  // a crumb now and then from a slow push, not one for every move
+  const crumble = (x, y, free) => {
+    if (free > 3 || Math.random() < free / 3) {
+      shed(x, y, free, pointer.vx, pointer.vy)
+    }
+  }
+
   // The pointer is a ball passing through: it clears the snow it overlaps and
-  // what was resting above that. `force` 0..1 is how much of that it takes.
-  const brushAt = (x, y, force, radius) => {
+  // what was resting above that. `force` 0..1 is how much of that it takes,
+  // `push` 0..1 how much of what it takes is heaped up ahead of it; the rest
+  // comes loose.
+  const brushAt = (x, y, force, radius, push = 0) => {
     for (const d of shown) {
       if (x < d.x - radius || x > d.x + d.w + radius || y > d.y + 8 || y < d.y - SNOW.depth * 1.8 - radius) {
         continue
@@ -1411,8 +1479,10 @@ function createStage(snow) {
         }
       }
 
-      if (taken > 0.4) {
-        shed(x, sum / (taken / SNOW.col), taken, pointer.vx, pointer.vy)
+      if (taken > 0) {
+        d.load += taken * push
+        d.hand = x
+        crumble(x, sum / (taken / SNOW.col), taken * (1 - push))
         touch(d, true)
       }
     }
@@ -1468,11 +1538,26 @@ function createStage(snow) {
 
     pointer.down = (event.buttons & 1) === 1
 
-    if (pointer.seen && dt < 0.12) {
-      pointer.vx = lerp(pointer.vx, (x - fromX) / dt, 0.5)
-      pointer.vy = lerp(pointer.vy, (y - fromY) / dt, 0.5)
-    } else {
-      pointer.vx = pointer.vy = 0
+    if (!pointer.seen || dt >= 0.12) {
+      trail.length = 0
+    }
+
+    trail.push({ x, y, t: now })
+
+    while (trail.length > 2 && now - trail[0].t > 100) {
+      trail.shift()
+    }
+
+    // A slow hand sends whole pixels at uneven moments, and now and then one
+    // back. From one event to the next that is no speed at all; over a tenth of
+    // a second it is, and only a clear move the other way turns the push round.
+    const since = Math.max(0.04, (now - trail[0].t) / 1000)
+
+    pointer.vx = (x - trail[0].x) / since
+    pointer.vy = (y - trail[0].y) / since
+
+    if (pointer.vx * pointer.way < -14) {
+      pointer.way = -pointer.way
     }
 
     pointer.x = x
@@ -1490,14 +1575,19 @@ function createStage(snow) {
       return
     }
 
-    // A slow pass only grazes the drift; a quick swipe or a held button clears it.
+    // A slow pass pushes the snow along in front of it, as far as it goes
+    // sideways; a quick swipe or a held button knocks it off.
     const speed = Math.hypot(pointer.vx, pointer.vy)
-    const force = pointer.down ? 1 : clamp(speed / 520, 0.12, 0.92)
+    const across = Math.abs(pointer.vx) / Math.max(speed, 1)
+    const slow = clamp((700 - speed) / 500, 0, 1)
+    // coming down slowly is reaching into the snow, not brushing it off
+    const force = pointer.down ? 1 : clamp(speed / 520, 0.12, 0.92) * lerp(1, across, slow)
+    const push = pointer.down ? 0 : Math.min(slow, 0.97) * across
     const span = Math.hypot(pointer.x - fromX, pointer.y - fromY)
     const steps = Math.min(24, Math.max(1, Math.ceil(span / 5)))
 
     for (let s = 1; s <= steps; s++) {
-      brushAt(lerp(fromX, pointer.x, s / steps), lerp(fromY, pointer.y, s / steps), force, SNOW.brush)
+      brushAt(lerp(fromX, pointer.x, s / steps), lerp(fromY, pointer.y, s / steps), force, SNOW.brush, push)
     }
   }
 
@@ -1667,6 +1757,10 @@ function createStage(snow) {
         continue
       }
 
+      if (d.load > 0) {
+        plough(d, dt)
+      }
+
       const h = d.h
       let moved = false
 
@@ -1797,9 +1891,30 @@ function createStage(snow) {
       }
     }
 
+    // The edge in front of a slow hand is cut and slides back many times a second.
+    // What is drawn follows it a moment behind, and so does not tremble.
+    const now = performance.now()
+    const near = d.seen?.length === n ? 1 - Math.exp((d.drawn - now) / 50) : 1
+    let behind = false
+
+    if (near === 1) {
+      d.seen = new Float32Array(n)
+    }
+
     for (let i = 0; i < n; i++) {
-      soft[i] = Math.min(soft[i], h[i] + 1.5) * (d.limit[i] > 0 || h[i] > 0.05 ? 1 : 0)
+      const full = Math.min(soft[i], h[i] + 1.5) * (d.limit[i] > 0 || h[i] > 0.05 ? 1 : 0)
+
+      d.seen[i] += (full - d.seen[i]) * near
+      behind ||= Math.abs(full - d.seen[i]) > 0.15
+      soft[i] = d.seen[i]
       d.any ||= soft[i] > 0.3
+    }
+
+    d.drawn = now
+
+    if (behind) {
+      d.dirty = true
+      frontDirty = true
     }
 
     if (!d.any) {
@@ -1994,7 +2109,7 @@ function createStage(snow) {
 
   // Busy: every frame, while snow or the box is moving.
   const frame = now => {
-    const dt = Math.min(0.05, (now - last) / 1000)
+    const dt = clamp((now - last) / 1000, 0, 0.05)
 
     last = now
     step(dt)
