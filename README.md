@@ -72,7 +72,7 @@ Snowdrift follows your Hermes light/dark setting. Click a picture to see the ful
 ![The message box with a drift along its top edge, a gap brushed out of the middle, and loose snow falling in front of the box](media/shots/brush.png?v=0.1.0)
 
 - **It builds.** Flakes that reach the top of the message box stay there. The drift grows over a couple of minutes, lumpy and soft, and stops when it is full.
-- **You can brush it off.** Move the pointer through the drift and the snow comes away. A quick swipe clears a path, and a slow pass only grazes it.
+- **You can brush it off.** Move the pointer through the drift and the snow comes away. A quick swipe knocks it off the box, and a slow pass pushes it along into a heap.
 - **Click it** and a chunk drops. Sending a message shakes a little loose.
 - **Loose snow falls in front of the box**, and powder hangs in the air for a moment.
 
