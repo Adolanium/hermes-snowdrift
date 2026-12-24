@@ -13,7 +13,7 @@
   By day, the same hills sit under an overcast morning sky.
   Flakes that reach the message box stay there and build into a drift, and you can brush it off with the pointer.
 
-  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.6</sub>
+  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.7</sub>
 
   <br /><br />
 
@@ -72,7 +72,8 @@ Snowdrift follows your Hermes light/dark setting. Click a picture to see the ful
 ![The message box with a drift along its top edge, a gap brushed out of the middle, and loose snow falling in front of the box](media/shots/brush.png?v=0.1.0)
 
 - **It builds.** Flakes that reach the top of the message box stay there. The drift grows over a couple of minutes, lumpy and soft, and stops when it is full.
-- **You can brush it off.** Move the pointer through the drift and the snow comes away. A quick swipe clears a path, and a slow pass only grazes it.
+- **You can brush it off.** Move the pointer through the drift and the snow comes away. A quick swipe knocks it off the box, and a slow pass pushes it along into a heap.
+- **Make a snowball.** Press into the drift and hold, drag, and let go to throw it. It bursts where it lands on the box, and the snow stays there. Over text and buttons the press is the app's, as always.
 - **Click it** and a chunk drops. Sending a message shakes a little loose.
 - **Loose snow falls in front of the box**, and powder hangs in the air for a moment.
 
@@ -124,8 +125,8 @@ Or use **Hermes Market → Plugins**: switch **Snowdrift** off to hide the theme
 
 - **Theme registration** through the Desktop plugin SDK, the same way any theme plugin adds itself to the picker.
 - **Style rules** that apply only while Snowdrift is active, and disappear when you switch away. They make the window's main backgrounds translucent so the scene shows through, mostly through the redesigned interface's own colour tokens.
-- **Two canvases.** One behind the app for the scene and the falling snow, drawn with WebGL in a worker. One in front of the message box for the drift and the snow knocked off it, only as large as that area and never taking clicks. Both are removed when you switch themes or turn the plugin off.
-- **A few listeners.** It watches Desktop's active theme and mode, window resizes, and the message box's position and size. It listens for pointer movement, clicks, key presses and the wheel to move the drift and to know someone is there. It reads the pointer's position and whether Enter was pressed, and stores nothing.
+- **Two canvases.** One behind the app for the scene and the falling snow, drawn with WebGL in a worker. One in front of the message box for the drift and the snow knocked off it, only as large as that area (the whole window while a snowball is about) and never taking clicks. Both are removed when you switch themes or turn the plugin off.
+- **A few listeners.** It watches Desktop's active theme and mode, window resizes, and the message box's position and size. It listens for pointer movement, clicks, key presses and the wheel to move the drift and to know someone is there. The only press it keeps for itself is one on bare snow that picks up a snowball. It reads the pointer's position and whether Enter was pressed, and stores nothing.
 
 It makes no network requests, adds no agent tools, hooks or background processes, and reads none of your data. The one thing it saves is whether you turned the snow off.
 

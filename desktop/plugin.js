@@ -14,7 +14,8 @@
  *     your text;
  *   - a thin layer in front that carries only the drift on the message box and
  *     the snow you knock off it.
- * The layers never take the pointer: the app underneath works as before.
+ * The layers never take the pointer: the app underneath works as before. The one
+ * press the theme keeps is on bare snow, where there is nothing to click or read.
  *
  * It is built to stay out of the app's way. A flake's path is a formula of
  * time that the GPU evaluates, and the sky is drawn by a worker, so falling
@@ -38,7 +39,7 @@ import { host, PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
 const PLUGIN = { id: 'snowdrift', name: 'Snowdrift' }
 
 const NAME = 'snowdrift'
-const VERSION = '0.1.6'
+const VERSION = '0.1.7'
 
 // What the sky did, with seconds since the plugin loaded. The console of a
 // packaged app is hard to reach, so the palette's "Copy sky report" hands this
@@ -68,6 +69,14 @@ const COMPOSER = '[data-slot="composer-surface"]'
 // message box. While it is open, its top edge is the ledge the snow lies on.
 const DOCK = '[data-slot="composer-dock"]'
 const TRAY = '[data-slot="composer-status-stack"] > div'
+
+// What keeps its own press, also where snow lies over it.
+const CONTROLS =
+  'a, button, input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [draggable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="menu"], [role="listbox"], [role="dialog"], [role="link"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [tabindex]:not([tabindex="-1"]), img, video, canvas, [data-slot="composer-drag-region"], [data-md-col-handle]'
+
+// What is waiting for the next press while it is open. Not every menu takes the
+// pointer from the page: the model picker leaves it as it is.
+const OPEN = '[role="menu"][data-state="open"], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-slot="composer-completion-drawer"]'
 
 // The element whose top edge carries the drift of a message box, and where it is.
 const ledgeOf = el => {
@@ -364,16 +373,23 @@ function paintScene(g, w, h, dark, quiet) {
 }
 
 const SPREAD = 7 // columns a settling flake spreads over, each side
+const GROW = 85 // s of snowfall before a new drift may lie along the whole box
+const FINE = 4 // times as many landings while it grows, each of half the snow
+const HEAP = SNOW.depth * 1.55 // px, the highest a pushed-up heap gets: about a full drift, so it stays clear of the words above
 
 /* ── The drift on a message box ──────────────────────────────────────────── */
 
 // Heights are kept per column, measured up from the box's top edge. At the
 // rounded corners that edge curves down (`drop`), and snow cannot rest where it
 // is steep (`hold` goes to 0).
+//
+// A new box is bare. Snow does not take everywhere at once: a few sheltered
+// places hold it first (`order` 0 is the most sheltered, 1 the most open), and
+// spread until they meet. `age` counts the snowfall a drift has had.
 function makeDrift(el) {
   const seed = Math.random() * 1000
 
-  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0 }
+  return { el, seed, x: 0, y: 0, w: 0, n: 0, radius: 12, h: null, drop: null, limit: null, order: null, age: 0, stirred: 0, crumbs: [], soft: null, pass: null, glints: [], cache: null, dirty: true, any: false, awake: 40, owed: 0, load: 0, hand: 0, seen: null, drawn: 0 }
 }
 
 function shapeDrift(d, rect, radius) {
@@ -391,6 +407,7 @@ function shapeDrift(d, rect, radius) {
   const h = new Float32Array(n)
   const drop = new Float32Array(n)
   const limit = new Float32Array(n)
+  const order = new Float32Array(n)
 
   for (let i = 0; i < n; i++) {
     const lx = (i + 0.5) * SNOW.col
@@ -404,15 +421,24 @@ function shapeDrift(d, rect, radius) {
     // The lumps are placed by share of the width, so they stay put on a resize.
     const along = (i / n) * 14
     limit[i] = SNOW.depth * (0.5 + 0.9 * fbm1(along + d.seed)) * hold
-    // a new box starts with a dusting; a resized one keeps its snow
-    h[i] = old ? old[Math.min(d.n - 1, Math.floor((i / n) * d.n))] : limit[i] * (0.34 + 0.3 * fbm1(along * 1.6 + d.seed + 40))
+    order[i] = fbm1(along * 0.9 + d.seed + 80)
+    // a resized box keeps its snow
+    h[i] = old ? old[Math.min(d.n - 1, Math.floor((i / n) * d.n))] : 0
   }
+
+  // by rank, so that every box fills at the same pace, however its noise fell
+  const ranked = [...order.keys()].sort((a, b) => order[a] - order[b])
+
+  ranked.forEach((i, place) => {
+    order[i] = place / (n - 1)
+  })
 
   d.n = n
   d.radius = radius
   d.h = h
   d.drop = drop
   d.limit = limit
+  d.order = order
   d.glints = Array.from({ length: Math.round(rect.width / 26) }, () => ({
     at: Math.random(),
     deep: 0.15 + Math.random() * 0.6,
@@ -421,10 +447,31 @@ function shapeDrift(d, rect, radius) {
   }))
 }
 
+// How deep a column can get by now.
+function holds(d, i) {
+  if (d.age >= GROW) {
+    return d.limit[i]
+  }
+
+  const t = clamp((0.04 + (d.age / GROW) * 1.56 - d.order[i]) / 0.6, 0, 1)
+
+  return d.limit[i] * t * t * (3 - 2 * t)
+}
+
+// A drift that is simply there, for when nothing will fall to build one.
+function lay(d) {
+  for (let i = 0; i < d.n; i++) {
+    d.h[i] = Math.max(d.h[i], d.limit[i] * (0.34 + 0.3 * fbm1((i / d.n) * 22.4 + d.seed + 40)))
+  }
+
+  d.age = GROW
+  d.crumbs = []
+}
+
 // A flake lands: its snow spreads over a few columns. Fuller columns hold less,
 // so a deep drift stops growing.
 function settle(d, i, amount) {
-  const room = 1 - d.h[i] / Math.max(d.limit[i], 0.001)
+  const room = 1 - d.h[i] / Math.max(holds(d, i), 0.001)
 
   if (room <= 0 || Math.random() > room * 1.6) {
     return false
@@ -437,11 +484,35 @@ function settle(d, i, amount) {
     const j = i + k
 
     if (j >= 0 && j < d.n) {
-      d.h[j] += dh * (SPREAD - Math.abs(k))
+      const part = dh * (SPREAD - Math.abs(k))
+
+      // while the drift is young its patches keep to their size
+      d.h[j] += d.age < GROW ? clamp(holds(d, j) + 0.4 - d.h[j], 0, part) : part
     }
   }
 
   return true
+}
+
+// Snow on a box that is still filling up. A flake that finds no hold where it
+// lands is carried along to where it does; now and then one stays where it is,
+// on its own, until the snow around has covered it.
+function gather(d, amount) {
+  for (let tries = 0; tries < 6; tries++) {
+    const i = Math.floor(Math.random() * d.n)
+
+    if (holds(d, i) > 0.4 && settle(d, i, amount)) {
+      return true
+    }
+
+    if (!tries && d.limit[i] > 0 && d.h[i] < 0.3 && d.crumbs.length < d.w / 28 && Math.random() < 0.2) {
+      d.crumbs.push({ at: (i + Math.random()) / d.n, r: rand(0.7, 1.4) })
+
+      return true
+    }
+  }
+
+  return false
 }
 
 /* ── The sky: one opaque WebGL canvas ────────────────────────────────────── */
@@ -1236,7 +1307,9 @@ function createStage(snow) {
   let snowing = enabled // false in a lull: nothing falls and nothing is drawn
   let seen = performance.now() // the last sign of someone using Hermes
   let paintedAt = 0
-  const pointer = { x: -999, y: -999, vx: 0, vy: 0, t: 0, down: false, seen: false }
+  const pointer = { x: -999, y: -999, vx: 0, vy: 0, t: 0, down: false, seen: false, way: 1 } // way: the side it pushes to
+  const trail = [] // where it was in the last tenth of a second
+  let ball = null // the snowball, in the hand or in the air
 
   // The page's own frames are spent on the drift only while something is
   // moving: snow being brushed, sliding or falling, or the box itself. The
@@ -1281,6 +1354,7 @@ function createStage(snow) {
 
     if (disturbed) {
       d.awake = 40
+      d.stirred = clock
       wake()
     } else {
       d.awake = Math.max(d.awake, 2)
@@ -1384,35 +1458,154 @@ function createStage(snow) {
 
   /* Touching the drift */
 
+  // What a slow hand has taken runs out ahead of it over a few frames, not in
+  // lumps. It lies as a hill, highest just in front of the hand, and reaches as
+  // far as it must to hold the snow. What the box has no room for falls.
+  const plough = (d, dt) => {
+    const amount = d.load < 1 ? d.load : d.load * (1 - Math.exp(-dt / 0.045))
+    const way = pointer.way
+    const first = Math.round((d.hand + way * SNOW.brush - d.x) / SNOW.col)
+
+    // how much more column k ahead of the hand may take, in a hill this long
+    const space = (k, reach) => {
+      const j = first + way * k
+
+      if (j < 0 || j >= d.n) {
+        return 0
+      }
+
+      const limit = d.limit[j]
+      const top = (HEAP * 0.5 + limit * 0.55) * Math.min(1, limit / 12) // the lumps of the drift show in its back
+      const rest = Math.min(d.h[j], limit)
+      const far = k / reach
+
+      return Math.max(0, lerp(top, rest, far * far) * Math.min(1, (k + 1) / 16) - d.h[j])
+    }
+
+    const roomIn = reach => {
+      let room = 0
+
+      for (let k = 0; k < reach; k++) {
+        room += space(k, reach) * SNOW.col
+      }
+
+      return room
+    }
+
+    let reach = 20
+    let room = roomIn(reach)
+
+    while (room < amount && reach < d.n * 2) {
+      reach *= 1.2
+      room = roomIn(reach)
+    }
+
+    const share = Math.min(1, amount / Math.max(room, 0.001))
+
+    for (let k = 0; k < reach; k++) {
+      const more = space(k, reach) * share
+
+      if (more > 0) {
+        d.h[first + way * k] += more
+      }
+    }
+
+    d.load -= amount
+    crumble(d.hand + way * SNOW.brush, d.y - SNOW.depth, amount - room * share)
+    touch(d, true)
+  }
+
+  // a crumb now and then from a slow push, not one for every move
+  const crumble = (x, y, free) => {
+    if (free > 3 || Math.random() < free / 3) {
+      shed(x, y, free, pointer.vx, pointer.vy)
+    }
+  }
+
+  // Snow put down around x, as a soft mound. Returns what found no room there:
+  // past the ends of the box, or on a heap that is as high as it gets.
+  const heap = (d, x, amount) => {
+    const at = Math.floor((x - d.x) / SNOW.col)
+    const dh = amount / SNOW.col / (SPREAD * SPREAD)
+    let over = 0
+
+    for (let k = 1 - SPREAD; k < SPREAD; k++) {
+      const j = at + k
+      const part = dh * (SPREAD - Math.abs(k))
+      const lump = fbm1(j * 0.11 + d.seed)
+      // lumpy like the drift itself, or a long push would leave a flat top, and
+      // always with some room over a full one
+      const most = Math.max(HEAP * (0.6 + 0.4 * lump), Math.min(d.limit[j] + 7, HEAP * (0.86 + 0.14 * lump)))
+      const kept = j >= 0 && j < d.n ? clamp(most - d.h[j], 0, part) : 0
+
+      if (kept > 0) {
+        d.h[j] += kept
+      }
+
+      over += (part - kept) * SNOW.col
+    }
+
+    return over
+  }
+
+  // The same with room made for more: it spreads to both sides of x.
+  const heapAround = (d, x, amount) => {
+    let over = heap(d, x, amount)
+
+    for (let k = 1; k < 5 && over > 0.1; k++) {
+      over = heap(d, x - k * SPREAD * SNOW.col, over / 2) + heap(d, x + k * SPREAD * SNOW.col, over / 2)
+    }
+
+    return over
+  }
+
   // The pointer is a ball passing through: it clears the snow it overlaps and
   // what was resting above that. `force` 0..1 is how much of that it takes.
-  const brushAt = (x, y, force, radius) => {
+  // Returns how much that was, and how high it lay.
+  const carve = (d, x, y, force, radius) => {
+    const from = Math.max(0, Math.floor((x - radius - d.x) / SNOW.col))
+    const to = Math.min(d.n - 1, Math.ceil((x + radius - d.x) / SNOW.col))
+    let taken = 0
+    let sum = 0
+
+    for (let i = from; i <= to; i++) {
+      const dx = d.x + (i + 0.5) * SNOW.col - x
+      const reach = Math.sqrt(Math.max(0, radius * radius - dx * dx))
+      const base = d.y + d.drop[i]
+      const keep = clamp(base - (y + reach), 0, d.h[i])
+      const cut = (d.h[i] - keep) * force
+
+      if (cut > 0.02 && y - reach < base) {
+        d.h[i] -= cut
+        taken += cut * SNOW.col
+        sum += (base - d.h[i] - cut / 2) * cut
+      }
+    }
+
+    const left = d.crumbs.filter(c => Math.hypot(d.x + c.at * d.w - x, d.y - y) > radius)
+
+    if (left.length < d.crumbs.length) {
+      d.crumbs = left
+      touch(d, false)
+    }
+
+    return { taken, from: sum / (taken / SNOW.col) }
+  }
+
+  // `push` 0..1 is how much of what the pointer takes is heaped up ahead of it;
+  // the rest comes loose.
+  const brushAt = (x, y, force, radius, push = 0) => {
     for (const d of shown) {
       if (x < d.x - radius || x > d.x + d.w + radius || y > d.y + 8 || y < d.y - SNOW.depth * 1.8 - radius) {
         continue
       }
 
-      const from = Math.max(0, Math.floor((x - radius - d.x) / SNOW.col))
-      const to = Math.min(d.n - 1, Math.ceil((x + radius - d.x) / SNOW.col))
-      let taken = 0
-      let sum = 0
+      const { taken, from } = carve(d, x, y, force, radius)
 
-      for (let i = from; i <= to; i++) {
-        const dx = d.x + (i + 0.5) * SNOW.col - x
-        const reach = Math.sqrt(Math.max(0, radius * radius - dx * dx))
-        const base = d.y + d.drop[i]
-        const keep = clamp(base - (y + reach), 0, d.h[i])
-        const cut = (d.h[i] - keep) * force
-
-        if (cut > 0.02 && y - reach < base) {
-          d.h[i] -= cut
-          taken += cut * SNOW.col
-          sum += (base - d.h[i] - cut / 2) * cut
-        }
-      }
-
-      if (taken > 0.4) {
-        shed(x, sum / (taken / SNOW.col), taken, pointer.vx, pointer.vy)
+      if (taken > 0) {
+        d.load += taken * push
+        d.hand = x
+        crumble(x, from, taken * (1 - push))
         touch(d, true)
       }
     }
@@ -1444,6 +1637,97 @@ function createStage(snow) {
     return surface ? shown.find(d => surface.contains(d.el) || d.el.contains(surface)) : null
   }
 
+  // Whether a press here is meant for the app: on a control, or on a letter that
+  // might be selected. A chat can scroll right up behind the drift.
+  const spokenFor = event => {
+    const { target, clientX: x, clientY: y } = event
+
+    if (!(target instanceof Element) || target.closest(CONTROLS)) {
+      return true
+    }
+
+    // with a menu open the next press closes it, wherever it falls
+    if (getComputedStyle(document.body).pointerEvents === 'none' || document.querySelector(OPEN)) {
+      return true
+    }
+
+    const caret = document.caretRangeFromPoint?.(x, y)
+    const text = caret?.startContainer
+
+    if (text?.nodeType !== Node.TEXT_NODE) {
+      return false
+    }
+
+    // the caret snaps to the nearest letter, however far off that is
+    caret.setStart(text, Math.max(0, caret.startOffset - 1))
+    caret.setEnd(text, Math.min(text.length, caret.startOffset + 2))
+
+    return [...caret.getClientRects()].some(r => x > r.left - 3 && x < r.right + 3 && y > r.top - 2 && y < r.bottom + 2)
+  }
+
+  // Press into the snow and hold: what the hand closes on is a snowball. False
+  // if there was no snow there, or too little to hold together.
+  const grab = (x, y, id) => {
+    for (const d of shown) {
+      const i = Math.floor((x - d.x) / SNOW.col)
+      let deep = 0
+
+      // the hand is wider than the pointer: snow just beside it will do
+      for (let j = Math.max(0, i - 5); j <= Math.min(d.n - 1, i + 5); j++) {
+        deep = Math.max(deep, d.h[j])
+      }
+
+      if (deep <= 2 || i < 0 || i >= d.n || y < d.y + d.drop[i] - deep - 6 || y > d.y + d.drop[i]) {
+        continue
+      }
+
+      const { taken, from } = carve(d, x, y, 1, SNOW.brush * 1.5)
+
+      touch(d, true)
+
+      if (taken < 60) {
+        shed(x, from, taken, 0, 120)
+
+        return false
+      }
+
+      // one that is still flying comes apart
+      if (ball) {
+        shed(ball.x, ball.y, ball.snow, ball.vx, ball.vy)
+      }
+
+      // as big as the snow that is in it
+      ball = { x, y, vx: 0, vy: 0, r: Math.min(11, Math.sqrt(taken / Math.PI)), snow: taken, seed: Math.random() * 1000, id, held: true, since: performance.now(), fromX: x, fromY: y }
+
+      return true
+    }
+
+    return false
+  }
+
+  // Let go: it flies on the way the hand was going. A plain click never made a
+  // ball of it, so that still just knocks a chunk off.
+  const release = event => {
+    if (!ball?.held || (event && event.pointerId !== ball.id)) {
+      return
+    }
+
+    const now = performance.now()
+
+    if (event && now - ball.since < 200 && Math.hypot(pointer.x - ball.fromX, pointer.y - ball.fromY) < 6) {
+      shed(ball.x, ball.y, ball.snow, 0, 120)
+      ball = null
+    } else {
+      const thrown = event && now - pointer.t < 90 ? 0.7 : 0
+
+      ball.held = false
+      ball.vx = clamp(pointer.vx * thrown, -900, 900)
+      ball.vy = clamp(pointer.vy * thrown, -750, 750)
+    }
+
+    wake()
+  }
+
   // Whether a point is close enough to any drift to disturb it.
   const nearDrift = (x, y) => shown.some(d => x > d.x - 40 && x < d.x + d.w + 40 && y > d.y - RISE && y < d.y + 30)
 
@@ -1468,17 +1752,41 @@ function createStage(snow) {
 
     pointer.down = (event.buttons & 1) === 1
 
-    if (pointer.seen && dt < 0.12) {
-      pointer.vx = lerp(pointer.vx, (x - fromX) / dt, 0.5)
-      pointer.vy = lerp(pointer.vy, (y - fromY) / dt, 0.5)
-    } else {
-      pointer.vx = pointer.vy = 0
+    if (!pointer.seen || dt >= 0.12) {
+      trail.length = 0
+    }
+
+    trail.push({ x, y, t: now })
+
+    while (trail.length > 2 && now - trail[0].t > 100) {
+      trail.shift()
+    }
+
+    // A slow hand sends whole pixels at uneven moments, and now and then one
+    // back. From one event to the next that is no speed at all; over a tenth of
+    // a second it is, and only a clear move the other way turns the push round.
+    const since = Math.max(0.04, (now - trail[0].t) / 1000)
+
+    pointer.vx = (x - trail[0].x) / since
+    pointer.vy = (y - trail[0].y) / since
+
+    if (pointer.vx * pointer.way < -14) {
+      pointer.way = -pointer.way
     }
 
     pointer.x = x
     pointer.y = y
 
     pointer.t = now
+
+    // a hand with a snowball in it brushes nothing off
+    if (ball?.held) {
+      if (!pointer.down) {
+        release() // the button came up where nobody saw it
+      }
+
+      return
+    }
 
     // with motion reduced the drift is a still picture: nothing falls from it
     if (!pointer.seen || dt >= 0.12 || !running) {
@@ -1490,14 +1798,19 @@ function createStage(snow) {
       return
     }
 
-    // A slow pass only grazes the drift; a quick swipe or a held button clears it.
+    // A slow pass pushes the snow along in front of it, as far as it goes
+    // sideways; a quick swipe or a held button knocks it off.
     const speed = Math.hypot(pointer.vx, pointer.vy)
-    const force = pointer.down ? 1 : clamp(speed / 520, 0.12, 0.92)
+    const across = Math.abs(pointer.vx) / Math.max(speed, 1)
+    const slow = clamp((700 - speed) / 500, 0, 1)
+    // coming down slowly is reaching into the snow, not brushing it off
+    const force = pointer.down ? 1 : clamp(speed / 520, 0.12, 0.92) * lerp(1, across, slow)
+    const push = pointer.down ? 0 : Math.min(slow, 0.97) * across
     const span = Math.hypot(pointer.x - fromX, pointer.y - fromY)
     const steps = Math.min(24, Math.max(1, Math.ceil(span / 5)))
 
     for (let s = 1; s <= steps; s++) {
-      brushAt(lerp(fromX, pointer.x, s / steps), lerp(fromY, pointer.y, s / steps), force, SNOW.brush)
+      brushAt(lerp(fromX, pointer.x, s / steps), lerp(fromY, pointer.y, s / steps), force, SNOW.brush, push)
     }
   }
 
@@ -1512,8 +1825,19 @@ function createStage(snow) {
     pointer.vx *= 0.3
     pointer.vy = Math.max(pointer.vy, 120)
     const scale = pageScale()
+    const x = event.clientX / scale
+    const y = event.clientY / scale
 
-    brushAt(event.clientX / scale, event.clientY / scale, 1, SNOW.brush * 1.5)
+    // a finger on the glass is scrolling, and Control opens a menu on a Mac
+    if (event.pointerType !== 'touch' && !event.ctrlKey && nearDrift(x, y) && !spokenFor(event) && grab(x, y, event.pointerId)) {
+      pointer.x = x
+      pointer.y = y
+      event.preventDefault() // or the drag would select the chat
+
+      return
+    }
+
+    brushAt(x, y, 1, SNOW.brush * 1.5)
 
     // a click on the box itself knocks a little loose
     const d = driftUnder(event.target)
@@ -1523,8 +1847,14 @@ function createStage(snow) {
     }
   }
 
-  const onUp = () => {
+  const onUp = event => {
     pointer.down = false
+    release(event)
+  }
+
+  const onCancel = () => {
+    pointer.down = false
+    release()
   }
 
   // Sending a message thumps the box.
@@ -1592,6 +1922,12 @@ function createStage(snow) {
         touch(d, true)
       }
 
+      // with motion reduced it is there from the start
+      if (d.age < GROW && motion.matches) {
+        lay(d)
+        touch(d, true)
+      }
+
       shown.push(d)
     }
 
@@ -1636,6 +1972,43 @@ function createStage(snow) {
     return true
   }
 
+  // A snowball in the air. Where it meets a drift it bursts, and most of its
+  // snow stays there; past the box it falls out of the window.
+  const fly = dt => {
+    const wasY = ball.y
+
+    ball.vy += SNOW.gravity * dt
+    ball.x += ball.vx * dt
+    ball.y += ball.vy * dt
+
+    for (const d of shown) {
+      const i = Math.floor((ball.x - d.x) / SNOW.col)
+
+      if (i < 0 || i >= d.n) {
+        continue
+      }
+
+      const base = d.y + d.drop[i]
+      const crest = base - d.h[i]
+
+      if (ball.vy > 0 && wasY < base && ball.y + ball.r > crest) {
+        const { x, vx, vy, snow } = ball
+        const burst = clamp(Math.hypot(vx, vy) / 2400, 0.08, 0.4)
+
+        ball = null
+        shed(x, crest - 2, snow * burst + heapAround(d, x, snow * (1 - burst)), vx, -vy)
+        touch(d, true)
+
+        return
+      }
+    }
+
+    if (ball.y - ball.r > H || ball.x + ball.r < 0 || ball.x - ball.r > W) {
+      ball = null
+      frontDirty = true
+    }
+  }
+
   /* One step of time */
 
   const step = dt => {
@@ -1652,12 +2025,19 @@ function createStage(snow) {
 
       // Snow arrives at the rate the flakes cross this ledge. Which flake it
       // was does not matter: it lands at a random spot along the box.
-      d.owed += flux * d.w * dt * fall
+      // A box that is still filling up also catches the snow too fine to see
+      // falling, so it is full about as soon as if it had not started bare.
+      const young = d.age < GROW
+
+      d.owed += flux * d.w * dt * fall * (young ? FINE : 1)
+      d.age += dt * fall
 
       while (d.owed >= 1) {
         d.owed -= 1
 
-        if (settle(d, Math.floor(Math.random() * d.n), SNOW.flake * (0.5 + rand(SNOW.landFrom, 1)))) {
+        const amount = SNOW.flake * (0.5 + rand(SNOW.landFrom, 1))
+
+        if (young ? gather(d, amount / 2) : settle(d, Math.floor(Math.random() * d.n), amount)) {
           touch(d, false)
         }
       }
@@ -1665,6 +2045,10 @@ function createStage(snow) {
       // A drift that has come to rest costs nothing until it is disturbed.
       if (d.awake <= 0) {
         continue
+      }
+
+      if (d.load > 0) {
+        plough(d, dt)
       }
 
       const h = d.h
@@ -1724,11 +2108,21 @@ function createStage(snow) {
         d.dirty = true
         frontDirty = true
 
-        // sliding snow keeps the drift awake; a flake bedding in does not
-        if (d.awake > 2) {
+        // sliding snow keeps the drift awake; a flake bedding in does not, and
+        // on a growing drift, where many land, that takes a limit
+        if (d.awake > 2 && clock - d.stirred < 1.5) {
           d.awake = 40
         }
       }
+    }
+
+    if (ball?.held) {
+      const pull = 1 - Math.exp(-dt / 0.03)
+
+      ball.x += (pointer.x - ball.x) * pull
+      ball.y += (pointer.y - ball.y) * pull
+    } else if (ball) {
+      fly(dt)
     }
 
     if (loose.length) {
@@ -1797,14 +2191,57 @@ function createStage(snow) {
       }
     }
 
+    // The edge in front of a slow hand is cut and slides back many times a second.
+    // What is drawn follows it a moment behind, and so does not tremble.
+    const now = performance.now()
+    const near = d.seen?.length === n ? 1 - Math.exp((d.drawn - now) / 50) : 1
+    let behind = false
+
+    if (near === 1) {
+      d.seen = new Float32Array(n)
+    }
+
     for (let i = 0; i < n; i++) {
-      soft[i] = Math.min(soft[i], h[i] + 1.5) * (d.limit[i] > 0 || h[i] > 0.05 ? 1 : 0)
+      const full = Math.min(soft[i], h[i] + 1.5) * (d.limit[i] > 0 || h[i] > 0.05 ? 1 : 0)
+
+      d.seen[i] += (full - d.seen[i]) * near
+      behind ||= Math.abs(full - d.seen[i]) > 0.15
+      soft[i] = d.seen[i]
       d.any ||= soft[i] > 0.3
     }
 
-    if (!d.any) {
-      return
+    d.drawn = now
+
+    if (behind) {
+      d.dirty = true
+      frontDirty = true
     }
+
+    if (d.any) {
+      paintBody(d, g)
+    }
+
+    // the flakes lying on their own, until the snow around has covered them
+    d.crumbs = d.crumbs.filter(c => soft[Math.floor(c.at * n)] < c.r * 1.5)
+
+    for (const c of d.crumbs) {
+      g.fillStyle = `rgba(${ink.loose}, 0.9)`
+      g.beginPath()
+      g.arc(c.at * n * SNOW.col, drop[Math.floor(c.at * n)] - c.r * 0.6, c.r, 0, 6.2832)
+      g.fill()
+
+      if (ink.looseLine) {
+        g.strokeStyle = ink.looseLine
+        g.lineWidth = 0.6
+        g.stroke()
+      }
+    }
+
+    d.any ||= d.crumbs.length > 0
+  }
+
+  const paintBody = (d, g) => {
+    const { drop, n, soft } = d
 
     g.beginPath()
 
@@ -1862,6 +2299,27 @@ function createStage(snow) {
     g.stroke()
     g.restore()
 
+    // Where the snow thins out it fades away, glow and outline with it, or bare
+    // box would carry a line and every patch would end in a step.
+    const at = i => Math.round((PAD + i * SNOW.col) * dpr) / dpr - PAD
+
+    g.save()
+    g.globalCompositeOperation = 'destination-out'
+
+    for (let i = 0; i < n; i++) {
+      const gone = 1 - clamp(soft[i] / 2.4, 0, 1)
+
+      if (gone > 0) {
+        const from = i ? at(i) : -PAD
+        const to = i < n - 1 ? at(i + 1) : Math.ceil(d.w) + PAD
+
+        g.globalAlpha = gone * gone
+        g.fillRect(from, -RISE, to - from, RISE + FOOT)
+      }
+    }
+
+    g.restore()
+
     // A few crystals catching the light. They are part of the picture, so they
     // cost nothing between repaints; which ones are lit changes about once a
     // second, so the drift twinkles as new snow lands on it.
@@ -1908,18 +2366,25 @@ function createStage(snow) {
       y0 = Math.min(y0, d.y - RISE - 4)
     }
 
+    // a snowball goes wherever the hand does
+    if (ball) {
+      x0 = y0 = 0
+      x1 = W
+    }
+
     x0 = Math.max(0, Math.floor(x0 / 64) * 64)
     x1 = Math.min(W, Math.ceil(x1 / 64) * 64)
     y0 = Math.max(0, Math.floor(y0 / 64) * 64)
 
     const covers = box.w > 0 && x0 >= box.x && x1 <= box.x + box.w && y0 >= box.y
-    const roomy = box.w * box.h > (x1 - x0) * (H - y0) * 1.7
+    const roomy = (box.whole && !ball) || box.w * box.h > (x1 - x0) * (H - y0) * 1.7
 
     // while snow is in the air the layer only grows, so nothing is cut off
-    if (covers && (!roomy || loose.length)) {
+    if (covers && (!roomy || loose.length || ball)) {
       return true
     }
 
+    box.whole = ball !== null
     box.x = x0
     box.y = y0
     box.w = x1 - x0
@@ -1939,9 +2404,44 @@ function createStage(snow) {
     return true
   }
 
+  const paintBall = () => {
+    const { x, y, r, seed } = ball
+    const body = fg.createLinearGradient(0, y - r, 0, y + r)
+
+    // the drift's own colours, white for the most part and shaded underneath
+    body.addColorStop(0, ink.driftTop)
+    body.addColorStop(0.55, ink.driftTop)
+    body.addColorStop(1, ink.driftBase)
+
+    fg.save()
+    fg.shadowColor = ink.driftGlow
+    fg.shadowBlur = 6 * dpr
+    fg.fillStyle = body
+    fg.beginPath()
+
+    // pressed together by hand, so not quite round
+    for (let k = 0; k < 28; k++) {
+      const a = (k / 28) * 6.2832
+      const out = r * (0.89 + 0.11 * (noise1(seed + 1.6 * Math.cos(a)) + noise1(seed + 40 + 1.6 * Math.sin(a))))
+
+      fg.lineTo(x + Math.cos(a) * out, y + Math.sin(a) * out)
+    }
+
+    fg.closePath()
+    fg.fill()
+    fg.restore()
+
+    if (ink.driftLine) {
+      fg.strokeStyle = ink.driftLine
+      fg.lineWidth = 1
+      fg.stroke()
+    }
+  }
+
   const paintFront = () => {
     if (!fit()) {
       loose.length = 0
+      ball = null
       wide = false // nothing on the layer, so nothing left to wipe
       return
     }
@@ -1973,7 +2473,11 @@ function createStage(snow) {
       bands.push([x - 1, y - 1, d.cache.width / dpr + 2, RISE + FOOT + 2])
     }
 
-    wide = loose.length > 0
+    wide = loose.length > 0 || ball !== null
+
+    if (ball) {
+      paintBall()
+    }
 
     for (const p of loose) {
       const left = 1 - p.age / p.life
@@ -1994,7 +2498,7 @@ function createStage(snow) {
 
   // Busy: every frame, while snow or the box is moving.
   const frame = now => {
-    const dt = Math.min(0.05, (now - last) / 1000)
+    const dt = clamp((now - last) / 1000, 0, 0.05)
 
     last = now
     step(dt)
@@ -2006,7 +2510,7 @@ function createStage(snow) {
       paintFront()
     }
 
-    const moving = loose.length > 0 || wide || now < busyUntil || shown.some(d => d.awake > 2)
+    const moving = loose.length > 0 || ball !== null || wide || now < busyUntil || shown.some(d => d.awake > 2)
 
     raf = moving && running ? requestAnimationFrame(frame) : 0
   }
@@ -2120,6 +2624,7 @@ function createStage(snow) {
     snowing = enabled && snowing
 
     if (motion.matches) {
+      ball = null
       loose.length = 0 // or what was in the air would hang there
     }
 
@@ -2189,6 +2694,7 @@ function createStage(snow) {
   const onBlur = () => {
     focused = false
     seen = performance.now()
+    release()
   }
 
   const noteVisibility = () => jot(`window ${document.hidden ? 'hidden' : 'visible'}`)
@@ -2198,8 +2704,9 @@ function createStage(snow) {
   window.addEventListener('focus', onFocus)
   window.addEventListener('blur', onBlur)
   window.addEventListener('pointermove', onMove, listen)
-  window.addEventListener('pointerdown', onDown, listen)
+  window.addEventListener('pointerdown', onDown, { capture: true }) // not passive: taking snow takes the press
   window.addEventListener('pointerup', onUp, listen)
+  window.addEventListener('pointercancel', onCancel, listen)
   window.addEventListener('keydown', onKey, listen)
   window.addEventListener('wheel', present, listen)
   document.addEventListener('visibilitychange', play)
@@ -2249,6 +2756,7 @@ function createStage(snow) {
 
         drifts.clear()
         loose.length = 0
+        ball = null
       }
 
       play()
@@ -2262,6 +2770,7 @@ function createStage(snow) {
       window.removeEventListener('pointermove', onMove, listen)
       window.removeEventListener('pointerdown', onDown, listen)
       window.removeEventListener('pointerup', onUp, listen)
+      window.removeEventListener('pointercancel', onCancel, listen)
       window.removeEventListener('keydown', onKey, listen)
       window.removeEventListener('wheel', present, listen)
       sizes.disconnect()
