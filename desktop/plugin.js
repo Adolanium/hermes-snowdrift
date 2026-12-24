@@ -39,7 +39,7 @@ import { host, PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
 const PLUGIN = { id: 'snowdrift', name: 'Snowdrift' }
 
 const NAME = 'snowdrift'
-const VERSION = '0.1.6'
+const VERSION = '0.1.7'
 
 // What the sky did, with seconds since the plugin loaded. The console of a
 // packaged app is hard to reach, so the palette's "Copy sky report" hands this

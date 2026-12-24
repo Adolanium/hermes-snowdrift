@@ -13,7 +13,7 @@
   By day, the same hills sit under an overcast morning sky.
   Flakes that reach the message box stay there and build into a drift, and you can brush it off with the pointer.
 
-  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.6</sub>
+  <sub>FOR <a href="https://github.com/NousResearch/hermes-agent">HERMES DESKTOP</a> &nbsp;·&nbsp; COMMUNITY THEME &nbsp;·&nbsp; VERSION 0.1.7</sub>
 
   <br /><br />
 
