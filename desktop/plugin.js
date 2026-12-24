@@ -72,7 +72,7 @@ const TRAY = '[data-slot="composer-status-stack"] > div'
 
 // What keeps its own press, also where snow lies over it.
 const CONTROLS =
-  'a, button, input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [draggable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="menu"], [role="listbox"], [role="dialog"], [data-slot="composer-drag-region"], [data-md-col-handle]'
+  'a, button, input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [draggable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="menu"], [role="listbox"], [role="dialog"], [role="link"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [tabindex]:not([tabindex="-1"]), img, video, canvas, [data-slot="composer-drag-region"], [data-md-col-handle]'
 
 // What is waiting for the next press while it is open. Not every menu takes the
 // pointer from the page: the model picker leaves it as it is.
